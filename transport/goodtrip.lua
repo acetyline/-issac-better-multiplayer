@@ -1,25 +1,56 @@
-local role, mapPressed, send, take, reset = ...
+local role, mapPressed, send, take, reset, hasGoodTripPlus = ...
 local gt = { Name = "Better Multiplayer GoodTrip" }
 
--- In online co-op, ACTION_MAP (Tab) is local-only and not synced over lockstep.
--- Mods like Reverie (Broken Calendar / Hunger / Corrupt Heart) spawn entities on
--- ACTION_MAP inside PostPlayerUpdate, causing immediate RNG/entity desync.
--- Suppress ACTION_MAP queries during simulation updates in online rooms while
--- keeping rendering/UI and singleplayer completely unaffected.
-local sim_depth = 0
-local orig_is_action_pressed = Input.IsActionPressed
-local orig_is_action_triggered = Input.IsActionTriggered
-Input.IsActionPressed = function(action, controller)
-    if sim_depth > 0 and action == ButtonAction.ACTION_MAP and role() ~= 0 then
-        return false
-    end
-    return orig_is_action_pressed(action, controller)
+local function is_gtp_active()
+    return hasGoodTripPlus and hasGoodTripPlus() or false
 end
-Input.IsActionTriggered = function(action, controller)
-    if sim_depth > 0 and action == ButtonAction.ACTION_MAP and role() ~= 0 then
-        return false
+
+local function is_in_render()
+    return BetterMultiplayerRng and BetterMultiplayerRng.IsInRender and BetterMultiplayerRng.IsInRender() or false
+end
+
+local orig_start_room_transition = nil
+local orig_change_room = nil
+local gtp_hook_installed = false
+
+local function install_gtp_bridge()
+    if gtp_hook_installed then return end
+    local ok, mt = pcall(getmetatable, Game())
+    if not ok or type(mt) ~= "table" then return end
+    local target = type(mt.__index) == "table" and mt.__index or mt
+    if type(target.StartRoomTransition) ~= "function" then return end
+
+    orig_start_room_transition = target.StartRoomTransition
+    target.StartRoomTransition = function(self, roomIdx, dir, anim, playerArg, dim)
+        local current_role = role()
+        if current_role ~= 0 and is_gtp_active() and is_in_render() then
+            if current_role == 1 and type(roomIdx) == "number" and roomIdx >= 0 and roomIdx < 169 then
+                local lvl = self:GetLevel()
+                local curDesc = lvl and lvl:GetCurrentRoomDesc()
+                local dstDesc = lvl and lvl:GetRoomByIdx(roomIdx, dim or -1)
+                local from = curDesc and curDesc.SafeGridIndex or -1
+                local to = dstDesc and dstDesc.SafeGridIndex or roomIdx
+                if from >= 0 and from < 169 and to >= 0 and to < 169 and from ~= to then
+                    send(from, to)
+                end
+            end
+            return
+        end
+        return orig_start_room_transition(self, roomIdx, dir, anim, playerArg, dim)
     end
-    return orig_is_action_triggered(action, controller)
+
+    if type(target.ChangeRoom) == "function" then
+        orig_change_room = target.ChangeRoom
+        target.ChangeRoom = function(self, roomIdx, dim)
+            local current_role = role()
+            if current_role ~= 0 and is_gtp_active() and is_in_render() then
+                return
+            end
+            return orig_change_room(self, roomIdx, dim)
+        end
+    end
+
+    gtp_hook_installed = true
 end
 
 local player = nil
@@ -677,9 +708,6 @@ local function mouse_action(current_role)
     else
         if mouse_magnet then
             mouse_magnet = false
-            if check_pos_en_box(mpos, cp + Vector(-16, -16), cp + Vector(16, 16)) then
-                keyboardmap = false
-            end
         end
         if mmp_ltpos.X < 5 then
             mmp_ltpos.X = 5
@@ -707,8 +735,7 @@ local function mouse_action(current_role)
 end
 
 local function tab_action(current_role)
-    local cp = Isaac.WorldToRenderPosition(Vector(320, 280))
-    scpos = cp + cp
+    scpos = Vector(Isaac.GetScreenWidth(), Isaac.GetScreenHeight())
     mpos = Isaac.WorldToScreen(Input.GetMousePosition(true))
 
     if keyboardmap and check_teleble(false) then
@@ -716,7 +743,8 @@ local function tab_action(current_role)
             or Input.IsActionPressed(ButtonAction.ACTION_LEFT, player.ControllerIndex)
             or Input.IsActionPressed(ButtonAction.ACTION_RIGHT, player.ControllerIndex)
             or Input.IsActionPressed(ButtonAction.ACTION_DOWN, player.ControllerIndex)) then
-            if not check_pos_en_box(mpos, mmp_ltpos + Vector(-8, -18), mmp_rbpos + Vector(20, 20)) then
+            if not Input.IsMouseBtnPressed(0)
+                and not check_pos_en_box(mpos, mmp_ltpos + Vector(-8, -18), mmp_rbpos + Vector(20, 20)) then
                 if not mmp_ctrl then
                     mmp_ctrl = true
                     local gx = crid % 13
@@ -746,6 +774,11 @@ local function tab_action(current_role)
 end
 
 local function on_render()
+    ensure_eid_chinese()
+    if is_gtp_active() then
+        install_gtp_bridge()
+        return
+    end
     local current_role = role()
     if current_role == 2 then
         mmp_ctrl = false
@@ -763,7 +796,6 @@ local function on_render()
         return
     end
     ensure_sprites()
-    ensure_eid_chinese()
 
     local held = is_map_pressed(current_role)
     local map_triggered = held and not prev_map_held
@@ -782,6 +814,7 @@ local function on_render()
         tab_action(current_role)
     elseif keyboardmap then
         if mmp_pin == 1 and crd.Clear and check_teleble(false) then
+            scpos = Vector(Isaac.GetScreenWidth(), Isaac.GetScreenHeight())
             mpos = Isaac.WorldToScreen(Input.GetMousePosition(true))
             mouse_in_ui = check_pos_en_box(mpos, mmp_ltpos + Vector(-8, -18), mmp_rbpos + Vector(20, 20))
             if mouse_in_ui then
@@ -831,7 +864,19 @@ local function on_update()
     if from and role() ~= 0 then
         if refresh_state() then
             get_grid_room()
-            if crd.SafeGridIndex == from and check_teleble(to) then
+            if is_gtp_active() then
+                if crd.SafeGridIndex == from and to >= 0 and to < 169 and to ~= from then
+                    level.EnterDoor = -1
+                    level.LeaveDoor = -1
+                    if (level:GetCurses() & LevelCurse.CURSE_OF_MAZE) ~= 0 then
+                        level:RemoveCurses(LevelCurse.CURSE_OF_MAZE)
+                        tele_maze = true
+                    end
+                    local fn = orig_start_room_transition or Game().StartRoomTransition
+                    fn(Game(), to, Direction.NO_DIRECTION, tele_anime, player, -1)
+                    tele_cd = tele_cd0
+                end
+            elseif crd.SafeGridIndex == from and check_teleble(to) then
                 execute_teleport(to)
             end
         end
@@ -898,27 +943,11 @@ local function on_game_started()
     on_new_level()
     on_new_room()
     ensure_eid_chinese()
-end
-
-local function enter_sim()
-    sim_depth = sim_depth + 1
-end
-
-local function leave_sim()
-    if sim_depth > 0 then
-        sim_depth = sim_depth - 1
+    if is_gtp_active() then
+        install_gtp_bridge()
     end
 end
 
-local function reset_sim()
-    sim_depth = 0
-end
-
-Isaac.AddPriorityCallback(gt, ModCallbacks.MC_POST_UPDATE, -1000000, enter_sim)
-Isaac.AddPriorityCallback(gt, ModCallbacks.MC_POST_UPDATE, 1000000, leave_sim)
-Isaac.AddPriorityCallback(gt, ModCallbacks.MC_POST_PLAYER_UPDATE, -1000000, enter_sim)
-Isaac.AddPriorityCallback(gt, ModCallbacks.MC_POST_PLAYER_UPDATE, 1000000, leave_sim)
-Isaac.AddPriorityCallback(gt, ModCallbacks.MC_POST_RENDER, -1000000, reset_sim)
 Isaac.AddPriorityCallback(gt, ModCallbacks.MC_POST_GAME_STARTED, CallbackPriority.LATE, on_game_started)
 Isaac.AddCallback(gt, ModCallbacks.MC_POST_RENDER, on_render)
 Isaac.AddPriorityCallback(gt, ModCallbacks.MC_POST_UPDATE, CallbackPriority.EARLY, on_update)

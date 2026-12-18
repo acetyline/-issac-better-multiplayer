@@ -38,6 +38,7 @@ static void (__cdecl *lua_push_integer)(Lua *, int64_t);
 static void (__cdecl *lua_push_bool)(Lua *, int);
 static int64_t (__cdecl *lua_integer)(Lua *, int, int *);
 static const char *(__cdecl *lua_string)(Lua *, int, size_t *);
+static const char *(__cdecl *lua_push_lstring)(Lua *, const char *, size_t);
 
 static int (__fastcall *native_action_bit)(unsigned);
 static uint64_t (__thiscall *profile_steam_id)(const void *);
@@ -49,13 +50,16 @@ static const uint8_t *const *net_state;
 static int (__cdecl *const *stock_pcall)(Lua *, int, int, int, intptr_t, LuaContinuation);
 static void (__cdecl *stock_lua_unref)(Lua *, int, int);
 static Lua *live_lua_state;
-static bool installed, initialized, rng_initialized, timemachine_ready = true;
+static bool installed, initialized, rng_initialized, desync_guard_initialized, goodtrip_plus_loaded, timemachine_ready = true;
 
 static const char companion[] = {
 #embed "goodtrip.lua"
 };
 static const char shared_rng[] = {
 #embed "shared_rng.lua"
+};
+static const char desync_guard[] = {
+#embed "desync_guard.lua"
 };
 
 static const unsigned char gt_asset_minimap0_anm2[] = {
@@ -154,6 +158,39 @@ static bool arrived, map_held;
 static ULONGLONG map_sample;
 static const void *map_device;
 
+static bool (*console_sender)(uint32_t exec_frame, const char *cmd, uint32_t length);
+
+enum { CONSOLE_QUEUE_CAPACITY = 16, CONSOLE_CMD_MAX = 255 };
+typedef struct {
+    uint32_t exec_frame;
+    uint16_t length;
+    char cmd[CONSOLE_CMD_MAX + 1];
+} ConsoleEntry;
+static ConsoleEntry console_queue[CONSOLE_QUEUE_CAPACITY];
+static unsigned console_head, console_count;
+
+void bm_goodtrip_set_console_sender(bool (*sender)(uint32_t exec_frame, const char *cmd, uint32_t length))
+{
+    console_sender = sender;
+}
+
+static void enqueue_console(uint32_t exec_frame, const char *cmd, uint32_t length)
+{
+    if (!cmd || !length || length > CONSOLE_CMD_MAX || console_count >= CONSOLE_QUEUE_CAPACITY)
+        return;
+    const unsigned slot = (console_head + console_count) % CONSOLE_QUEUE_CAPACITY;
+    console_queue[slot].exec_frame = exec_frame;
+    console_queue[slot].length = (uint16_t)length;
+    memcpy(console_queue[slot].cmd, cmd, length);
+    console_queue[slot].cmd[length] = '\0';
+    ++console_count;
+}
+
+void bm_goodtrip_receive_console(uint32_t exec_frame, const char *cmd, uint32_t length)
+{
+    enqueue_console(exec_frame, cmd, length);
+}
+
 void bm_goodtrip_reset(void)
 {
     memset(&transmit, 0, sizeof(transmit));
@@ -161,6 +198,7 @@ void bm_goodtrip_reset(void)
     arrived = map_held = false;
     map_sample = 0;
     map_device = NULL;
+    console_head = console_count = 0;
 }
 
 static void pack_symbol(FrameInput *frame, unsigned symbol)
@@ -312,6 +350,12 @@ static int __cdecl reset_lua(Lua *state)
     return 0;
 }
 
+static int __cdecl has_goodtrip_plus_lua(Lua *state)
+{
+    lua_push_bool(state, goodtrip_plus_loaded);
+    return 1;
+}
+
 static int __cdecl simulation_frame_lua(Lua *state)
 {
     const uint8_t *net = *net_state;
@@ -321,6 +365,55 @@ static int __cdecl simulation_frame_lua(Lua *state)
     memcpy(&frame, net + NET_FRAME, sizeof(frame));
     lua_push_integer(state, frame);
     return 1;
+}
+
+static int __cdecl send_console_lua(Lua *state)
+{
+    if (friend_room_role() != ROLE_HOST) {
+        lua_push_bool(state, 0);
+        return 1;
+    }
+    const uint8_t *net = *net_state;
+    if (!net || !net[NET_ACTIVE]) {
+        lua_push_bool(state, 0);
+        return 1;
+    }
+    size_t len = 0;
+    const char *cmd = lua_string(state, 1, &len);
+    if (!cmd || !len || len > CONSOLE_CMD_MAX) {
+        lua_push_bool(state, 0);
+        return 1;
+    }
+    int have_delay = 0;
+    int64_t delay = lua_integer(state, 2, &have_delay);
+    if (!have_delay || delay < 6) delay = 15;
+    if (delay > 60) delay = 60;
+    uint32_t cur_frame = 0;
+    memcpy(&cur_frame, net + NET_FRAME, sizeof(cur_frame));
+    const uint32_t exec_frame = cur_frame + (uint32_t)delay;
+    if (console_sender)
+        console_sender(exec_frame, cmd, (uint32_t)len);
+    enqueue_console(exec_frame, cmd, (uint32_t)len);
+    lua_push_integer(state, (int64_t)exec_frame);
+    return 1;
+}
+
+static int __cdecl take_console_lua(Lua *state)
+{
+    if (!console_count || !lua_push_lstring)
+        return 0;
+    int have_frame = 0;
+    const int64_t cur_frame = lua_integer(state, 1, &have_frame);
+    if (!have_frame)
+        return 0;
+    const ConsoleEntry *entry = &console_queue[console_head];
+    if ((int64_t)entry->exec_frame > cur_frame)
+        return 0;
+    lua_push_lstring(state, entry->cmd, entry->length);
+    lua_push_integer(state, (int64_t)entry->exec_frame);
+    console_head = (console_head + 1) % CONSOLE_QUEUE_CAPACITY;
+    --console_count;
+    return 2;
 }
 
 static const char *current_script(size_t *size)
@@ -360,8 +453,57 @@ static bool script_ends_with(const char *path, size_t length, const char *suffix
     return true;
 }
 
+static bool folder_contains_ci(const char *name, size_t length, const char *needle)
+{
+    const size_t nlen = strlen(needle);
+    if (!nlen || length < nlen)
+        return false;
+    for (size_t i = 0; i + nlen <= length; ++i) {
+        if (_strnicmp(name + i, needle, nlen) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool is_goodtrip_plus_folder(const char *name, size_t length)
+{
+    if (folder_contains_ci(name, length, "3813175350"))
+        return true;
+    for (size_t i = 0; i + 12 <= length; ++i) {
+        if (_strnicmp(name + i, "good", 4) != 0)
+            continue;
+        size_t next = i + 4;
+        while (next < length && (name[next] == ' ' || name[next] == '_' || name[next] == '-'))
+            ++next;
+        if (next + 4 > length || _strnicmp(name + next, "trip", 4) != 0)
+            continue;
+        next += 4;
+        while (next < length && (name[next] == ' ' || name[next] == '_' || name[next] == '-'))
+            ++next;
+        if (next + 4 <= length && _strnicmp(name + next, "plus", 4) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool is_desync_guard_folder(const char *name, size_t length)
+{
+    return folder_contains_ci(name, length, "3760197742") ||
+           folder_contains_ci(name, length, "desyncguard");
+}
+
+static bool is_timemachine_fixed_folder(const char *name, size_t length)
+{
+    if (folder_contains_ci(name, length, "3169946719"))
+        return true;
+    return folder_contains_ci(name, length, "timemachine") &&
+           folder_contains_ci(name, length, "fixed");
+}
+
 static bool goodtrip_name(const char *name, size_t length)
 {
+    if (is_goodtrip_plus_folder(name, length))
+        return false;
     for (size_t i = 0; i + 8 <= length; ++i) {
         if (_strnicmp(name + i, "good", 4) != 0)
             continue;
@@ -403,7 +545,7 @@ static bool catalog_blocks(const char *name, size_t length)
     return blocked;
 }
 
-static bool blocked_mod_script(const char *path, size_t length)
+static bool extract_mod_folder(const char *path, size_t length, const char **folder, size_t *folder_length)
 {
     if (!script_ends_with(path, length, "main.lua") || length < sizeof("mods/a/main.lua") - 1)
         return false;
@@ -411,8 +553,26 @@ static bool blocked_mod_script(const char *path, size_t length)
     size_t start = end;
     while (start && !separator(path[start - 1]))
         --start;
-    return start > 0 && script_ends_with(path, start - 1, "mods") &&
-           (goodtrip_name(path + start, end - start) || catalog_blocks(path + start, end - start));
+    if (start == 0 || !script_ends_with(path, start - 1, "mods"))
+        return false;
+    *folder = path + start;
+    *folder_length = end - start;
+    return true;
+}
+
+static bool blocked_mod_script(const char *path, size_t length, bool *is_desync_guard)
+{
+    const char *folder = NULL;
+    size_t folder_length = 0;
+    if (!extract_mod_folder(path, length, &folder, &folder_length))
+        return false;
+    if (is_desync_guard_folder(folder, folder_length)) {
+        if (is_desync_guard) *is_desync_guard = true;
+        return true;
+    }
+    if (is_goodtrip_plus_folder(folder, folder_length))
+        return false;
+    return goodtrip_name(folder, folder_length) || catalog_blocks(folder, folder_length);
 }
 
 static void __cdecl safe_lua_unref(Lua *state, int table, int ref)
@@ -531,25 +691,42 @@ static int __cdecl run_script(Lua *state, int args, int results, int err, intptr
     const bool startup = script_ends_with(path, length, "resources/scripts/main.lua");
     if (startup)
         live_lua_state = state;
-    if (args == 0 && results == -1 && blocked_mod_script(path, length) && lua_reset_top) {
+    bool skipped_desync_guard = false;
+    if (args == 0 && results == -1 && blocked_mod_script(path, length, &skipped_desync_guard) && lua_reset_top) {
         lua_reset_top(state, -2);
-        report("Skipped a GoodTrip mod in the friends edition.\r\n");
+        report(skipped_desync_guard
+                   ? "Skipped standalone IsaacOnlineDesyncGuard (built-in DesyncGuard active).\r\n"
+                   : "Skipped a legacy GoodTrip mod in the friends edition.\r\n");
         return 0;
     }
-    const bool timemachine = args == 0 && results == -1 &&
-                             script_ends_with(path, length, "timemachine_2617557401/main.lua");
-    if (timemachine)
+    const char *mod_folder = NULL;
+    size_t mod_folder_length = 0;
+    const bool is_mod_main = args == 0 && results == -1 && extract_mod_folder(path, length, &mod_folder, &mod_folder_length);
+    const bool timemachine_legacy = is_mod_main && script_ends_with(path, length, "timemachine_2617557401/main.lua");
+    const bool timemachine_fixed = is_mod_main && !timemachine_legacy && is_timemachine_fixed_folder(mod_folder, mod_folder_length);
+    const bool goodtrip_plus = is_mod_main && is_goodtrip_plus_folder(mod_folder, mod_folder_length);
+    if (timemachine_legacy)
         timemachine_ready = rng_initialized && replace_timemachine_draw(state, path, length);
+    else if (timemachine_fixed)
+        timemachine_ready = rng_initialized;
 
     const int result = (*stock_pcall)(state, args, results, err, context, next);
-    if (timemachine) {
+    if (timemachine_legacy) {
         timemachine_ready &= result == 0;
         report(timemachine_ready ? "TimeMachine shared RNG ready.\r\n" :
                                    "TimeMachine shared RNG could not be installed.\r\n");
+    } else if (timemachine_fixed) {
+        timemachine_ready &= result == 0;
+        report(timemachine_ready ? "TimeMachine [Fixed] shared RNG ready.\r\n" :
+                                   "TimeMachine [Fixed] shared RNG could not be installed.\r\n");
+    }
+    if (goodtrip_plus && result == 0) {
+        goodtrip_plus_loaded = true;
+        report("GoodTripPlus lockstep bridge active.\r\n");
     }
     if (!startup)
         return result;
-    initialized = rng_initialized = false;
+    initialized = rng_initialized = desync_guard_initialized = goodtrip_plus_loaded = false;
     timemachine_ready = true;
     if (result || !load_lua_api()) {
         report("Could not initialize the Better Multiplayer Lua support.\r\n");
@@ -559,8 +736,12 @@ static int __cdecl run_script(Lua *state, int args, int results, int err, intptr
     const LuaFunction random_inputs[] = {simulation_frame_lua};
     rng_initialized = run_companion(state, "BetterMultiplayer/SharedRng", shared_rng, sizeof(shared_rng),
                                     random_inputs, ARRAYSIZE(random_inputs));
+    const LuaFunction guard_inputs[] = {room_role_lua, simulation_frame_lua, send_console_lua, take_console_lua};
+    desync_guard_initialized = run_companion(state, "BetterMultiplayer/DesyncGuard", desync_guard, sizeof(desync_guard),
+                                             guard_inputs, ARRAYSIZE(guard_inputs));
+    report(desync_guard_initialized ? "Built-in DesyncGuard ready.\r\n" : "Could not initialize built-in DesyncGuard.\r\n");
     extract_goodtrip_assets();
-    const LuaFunction goodtrip_inputs[] = {room_role_lua, input_lua, send_lua, take_lua, reset_lua};
+    const LuaFunction goodtrip_inputs[] = {room_role_lua, input_lua, send_lua, take_lua, reset_lua, has_goodtrip_plus_lua};
     initialized = run_companion(state, "BetterMultiplayer/GoodTrip", companion, sizeof(companion),
                                 goodtrip_inputs, ARRAYSIZE(goodtrip_inputs));
     report(initialized ? "Built-in GoodTrip ready.\r\n" : "Could not initialize built-in GoodTrip.\r\n");
@@ -589,6 +770,7 @@ static bool load_lua_api(void)
     BIND(lua_push_bool, "lua_pushboolean");
     BIND(lua_integer, "lua_tointegerx");
     BIND(lua_string, "lua_tolstring");
+    BIND(lua_push_lstring, "lua_pushlstring");
     #undef BIND
     install_lua_unref_guard(lua);
     return true;

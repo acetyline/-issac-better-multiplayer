@@ -19,7 +19,7 @@ using Microsoft.Win32;
 internal static class Program
 {
     internal const string Title = "Better Multiplayer";
-    internal const string Version = "0.4.0";
+    internal const string Version = "0.5.0";
 
     [STAThread]
     private static void Main(string[] arguments)
@@ -444,10 +444,10 @@ internal sealed class FriendsInstallation
                         previous.profile : Guid.NewGuid().ToString("N"));
                     var installation = new FriendsInstallation(home, profile, game);
                     bool replacingEntry = IsBetterMultiplayerExe(installation.SteamExecutable);
-                    if ((replacingEntry && (ownedProfile == null || !File.Exists(installation.OriginalExecutable))) ||
-                        (File.Exists(installation.OriginalExecutable) && ownedProfile == null) ||
-                        (File.Exists(installation.Uninstaller) && !IsBetterMultiplayerExe(installation.Uninstaller)))
-                        throw new IOException("请检查游戏目录中的 Better Multiplayer 安装记录和原版程序备份。");
+                    if (replacingEntry && !File.Exists(installation.OriginalExecutable))
+                        throw new IOException("请检查游戏目录中的 Better Multiplayer 原版程序备份（isaac-ng.bettermultiplayer-original.exe）。");
+                    if (File.Exists(installation.Uninstaller) && !IsBetterMultiplayerExe(installation.Uninstaller))
+                        throw new IOException("请检查游戏目录中的 BetterMultiplayer-Uninstall.exe。");
 
                     Directory.CreateDirectory(installation.TransportDirectory);
                     WriteResource(Library, installation.TransportDirectory);
@@ -740,7 +740,7 @@ internal sealed class FriendsInstallation
         });
     }
 
-    private static void ClearReadOnly(string path)
+    internal static void ClearReadOnly(string path)
     {
         if (string.IsNullOrEmpty(path) || !File.Exists(path))
             return;

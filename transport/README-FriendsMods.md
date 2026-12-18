@@ -1,4 +1,4 @@
-# Better Multiplayer 0.4.0 好友 Mod 预览版
+# Better Multiplayer 0.5.0 好友 Mod 预览版
 
 支持 Windows Steam 版 Repentance+ 1.9.7.19.J511 和 1.9.7.20.J514。房间成员须使用相同的游戏版本和联机客户端。
 
@@ -38,17 +38,19 @@
 
 启用角色 Mod 后，继续在好友房选角菜单向左或右切换即可找到自定义角色，普通和里角色沿用原菜单切换键。好友房沿用单人角色的肖像资源。开局前会核对双方加载的角色列表。
 
-## GoodTrip
+## GoodTrip 与 GoodTripPlus
 
-好友版内置 GoodTrip，无需订阅工坊项目。房主按住地图键，点击快传地图里的目标房间。也可用射击方向移动光标，再按确认或 Enter。标记 `@` 为当前房间，`o` 为可以前往的房间。
+好友版推荐搭配工坊 **GoodTripPlus**（`3813175350`，需启用 MiniMAPI `1978904635`）。启用 GoodTripPlus 时，好友版会自动接管其联机传送并同步到全队，无需额外配置。
 
-队伍可以在同层、已探索且清空的普通房间之间快传。好友版会跳过名称或目录中包含 `goodtrip` 或 `good trip` 的 Mod 脚本，这些 Mod 也不会被同步给客机。通过原版入口启动时仍按游戏的 Mod 设置加载。
+未安装 GoodTripPlus 时，好友版会自动启用内置快传作为回退（已修复大房间下鼠标坐标偏移与点击失效问题）。好友版会跳过旧版 `GoodTrip`（`1630477831`）以免冲突。
 
-## TimeMachine 和共享随机数
+## TimeMachine、共享随机数与内置防失步（DesyncGuard）
 
-好友联机支持工坊 TimeMachine `2617557401` 的 1.7 脚本。机器加速用同一局、同一联机帧、同一房间和同一机器与玩家对应的随机值。各端应使用相同的 `tmmc_config.lua` 设置。
+好友联机同时支持原版 **TimeMachine**（`2617557401`）和 **TimeMachine [Fixed]**（`3169946719`），并同步相关配置。
 
-其他 Mod 可以在同步的游戏更新回调中使用 `BetterMultiplayerRng.Float(stream, entitySeed, actorSeed, sample)`。它返回 `[0, 1)` 的数，或在联机模拟外返回 `nil`。同一帧同一事件的键相同，结果也相同。`sample` 默认为 `0`，同一事件需要多次抽取时可以传不同的整数。
+联机模拟期间会自动提供全局确定性 `math.random`、`Random()`、`RandomVector()` 与本地输入/控制台隔离，并内置防失步守卫（参考 `IsaacOnlineDesyncGuard`，对高危跟班如水蛭、长腿蛛、沙袋、Spider Mod、三四级肉哥/绷带妹、血狗以及 R 键/亮暗灯泡/里以撒被动道具切换等自动稳定与重算属性缓存，同时自动跳过独立版 `3760197742` 避免与 TimeMachine 冲突）。
+
+其他 Mod 也可以在同步的游戏更新回调中使用 `BetterMultiplayerRng.Float(stream, entitySeed, actorSeed, sample)` 或 `IsaacOnlineDesyncGuard.API`。
 
 ## 卸载
 

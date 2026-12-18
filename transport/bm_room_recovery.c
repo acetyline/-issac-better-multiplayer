@@ -179,7 +179,7 @@ static void __thiscall update_with_room_recovery(uint8_t *game)
     }
     const uint32_t input_frame = *(const uint32_t *)(net + NET_FRAME);
     if (frame - cleared_room.first_frame < CLEAR_FRAMES ||
-        (cleared_room.attempted && cleared_room.attempted_frame == frame) ||
+        (cleared_room.attempted && frame - cleared_room.attempted_frame < 15) ||
         !recovery_host())
         return;
 

@@ -15,14 +15,12 @@ enum {
     RECOVERY_WINDOW_MS = 120000,
     ROOM_SETTLE_MS = 1000,
     POLL_INTERVAL_MS = 1000,
-    STEAM_FRIEND = 3,
 };
 
 static const char presence_key[] = "bettermultiplayer_j511_recovery";
 static bool (__cdecl *set_presence)(void *, const char *, const char *);
 static const char *(__cdecl *get_presence)(void *, uint64_t, const char *);
 static void (__cdecl *request_presence)(void *, uint64_t);
-static int (__cdecl *get_relationship)(void *, uint64_t);
 static void (__cdecl *send_complete)(void);
 static void (__thiscall *rebuild_lobby)(void *);
 static void (*begin_recovery)(bool rebuilding);
@@ -61,7 +59,7 @@ bool bm_recovery_install(void (*begin)(bool rebuilding))
 {
     if (begin_recovery)
         return true;
-    if (!set_presence || !get_presence || !request_presence || !get_relationship)
+    if (!set_presence || !get_presence || !request_presence)
         return false;
 
     uint8_t *image = (uint8_t *)GetModuleHandleW(NULL);
@@ -97,7 +95,6 @@ void bm_recovery_initialize(HMODULE steam)
     set_presence = (__typeof__(set_presence))(void *)GetProcAddress(steam, "SteamAPI_ISteamFriends_SetRichPresence");
     get_presence = (__typeof__(get_presence))(void *)GetProcAddress(steam, "SteamAPI_ISteamFriends_GetFriendRichPresence");
     request_presence = (__typeof__(request_presence))(void *)GetProcAddress(steam, "SteamAPI_ISteamFriends_RequestFriendRichPresence");
-    get_relationship = (__typeof__(get_relationship))(void *)GetProcAddress(steam, "SteamAPI_ISteamFriends_GetFriendRelationship");
 }
 
 void bm_recovery_begin(uint64_t origin, uint64_t host, int members, uint64_t now,
@@ -171,8 +168,7 @@ uint64_t bm_recovery_poll(uint64_t local, uint64_t lobby, uint64_t owner, int me
         bm_recovery_reset(friends);
         return 0;
     }
-    if (recovery.requested || (owner && (!recovery.rebuilding || owner != local || members != 1)) ||
-        get_relationship(friends, recovery.host) != STEAM_FRIEND)
+    if (recovery.requested || (owner && (!recovery.rebuilding || owner != local || members != 1)))
         return 0;
 
     const char *marker = get_presence(friends, recovery.host, presence_key);

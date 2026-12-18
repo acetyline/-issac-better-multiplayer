@@ -23,21 +23,32 @@ internal sealed class FriendsLauncher
     private static readonly Regex JoinRoute = new Regex(@"^[0-9]{1,20} [0-9]{1,20}$");
     private readonly string game, transport, install, executable, log;
     private readonly FriendsGameImage image;
-    private readonly byte[] steam, library, bootstrap;
+    private readonly byte[] steam, library, bootstrap, languageUnlocker;
+    private readonly bool hasChinesePatchMod;
+
+    private static bool DetectChinesePatchMod(string gameDirectory)
+    {
+        string mods = Path.Combine(gameDirectory, "mods");
+        if (!Directory.Exists(mods))
+            return false;
+        return Directory.Exists(Path.Combine(mods, "cn_rep+_3568677664")) ||
+            Directory.Exists(Path.Combine(mods, "rgon_cn_rep+_3630337418"));
+    }
 
     internal FriendsLauncher(string game, string original, string nativeRoot, string transport)
     {
         this.game = game;
         this.transport = transport;
         steam = File.ReadAllBytes(Path.Combine(game, SteamLibrary));
-        image = new FriendsGameImage(original, steam);
-        if (image.NeedsChineseBootstrap)
-        {
-            string path = Path.Combine(game, "bootstp.dll");
-            if (!File.Exists(path))
-                throw new FileNotFoundException("游戏程序已打过中文补丁，但缺少 bootstp.dll。请用汉化安装器修复后重试。");
-            bootstrap = File.ReadAllBytes(path);
-        }
+        string bootstrapPath = Path.Combine(game, "bootstp.dll");
+        bool hasBootstrapDll = File.Exists(bootstrapPath);
+        hasChinesePatchMod = DetectChinesePatchMod(game);
+        image = new FriendsGameImage(original, steam, hasBootstrapDll, hasChinesePatchMod);
+        if (image.NeedsChineseBootstrap && hasBootstrapDll)
+            bootstrap = File.ReadAllBytes(bootstrapPath);
+        string unlockerPath = Path.Combine(game, "language_unlocker.dll");
+        if (File.Exists(unlockerPath))
+            languageUnlocker = File.ReadAllBytes(unlockerPath);
         library = File.ReadAllBytes(Path.Combine(transport, Bridge));
         install = Path.Combine(nativeRoot, image.Build + "-Friends");
         executable = Path.Combine(install, ProcessName + ".exe");
@@ -48,7 +59,9 @@ internal sealed class FriendsLauncher
     {
         return image.Matches(executable) && FriendsGameImage.Matches(Path.Combine(install, Bridge), library) &&
             FriendsGameImage.Matches(Path.Combine(install, SteamLibrary), steam) &&
-            (bootstrap == null || FriendsGameImage.Matches(Path.Combine(install, "bootstp.dll"), bootstrap));
+            (bootstrap == null || FriendsGameImage.Matches(Path.Combine(install, "bootstp.dll"), bootstrap)) &&
+            (languageUnlocker == null || FriendsGameImage.Matches(Path.Combine(install, "language_unlocker.dll"), languageUnlocker)) &&
+            (!image.NeedsChineseBootstrap || File.Exists(Path.Combine(install, "cn_check_bypass.it")));
     }
 
     internal void Prepare(bool reinstall)
@@ -62,7 +75,17 @@ internal sealed class FriendsLauncher
         {
             string name = Path.GetFileName(file);
             if (!String.Equals(name, Bridge, StringComparison.OrdinalIgnoreCase))
-                File.Copy(file, Path.Combine(install, name), true);
+            {
+                string destination = Path.Combine(install, name);
+                FriendsInstallation.ClearReadOnly(destination);
+                File.Copy(file, destination, true);
+            }
+        }
+        if (image.NeedsChineseBootstrap || hasChinesePatchMod)
+        {
+            string bypass = Path.Combine(install, "cn_check_bypass.it");
+            if (!File.Exists(bypass))
+                FriendsInstallation.Publish(bypass, path => File.WriteAllText(path, Program.Title));
         }
         foreach (string name in LinkedDirectories)
         {

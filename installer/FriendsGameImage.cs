@@ -12,13 +12,13 @@ internal sealed class FriendsGameImage
         "SteamInternal_FindOrCreateUserInterface", "SteamInternal_SteamAPI_Init"
     };
 
-    private readonly byte[] bytes, legacy, alternateBootstrap;
+    private readonly byte[] bytes;
     private readonly bool j514;
     private readonly int sections, sectionCount, bootstrapOffset;
     internal readonly bool NeedsChineseBootstrap;
     internal string Build { get { return j514 ? "J514" : "J511"; } }
 
-    internal FriendsGameImage(string executable, byte[] steam)
+    internal FriendsGameImage(string executable, byte[] steam, bool hasChineseBootstrapDll = false, bool hasChinesePatchMod = false)
     {
         bytes = File.ReadAllBytes(executable);
         j514 = IsBuild(bytes, 9539592, 0x140, 0x6b0775bf);
@@ -36,9 +36,25 @@ internal sealed class FriendsGameImage
 
         bootstrapOffset = Offset(Rva(0x7a1694, 0x7a2754), 8);
         string bootstrap = Encoding.ASCII.GetString(bytes, bootstrapOffset, 8);
-        NeedsChineseBootstrap = bootstrap == "bootstp\0";
-        if (NeedsChineseBootstrap || bootstrap == "userenv\0")
-            alternateBootstrap = Encoding.ASCII.GetBytes(NeedsChineseBootstrap ? "userenv\0" : "bootstp\0");
+        bool patchedInExe = bootstrap == "bootstp\0";
+        if (patchedInExe && !hasChineseBootstrapDll)
+        {
+            // Original exe was patched for CN Patch, but bootstp.dll is missing; fall back to system userenv
+            // so installation and launch succeed instead of failing with a missing DLL error.
+            Encoding.ASCII.GetBytes("userenv\0").CopyTo(bytes, bootstrapOffset);
+            NeedsChineseBootstrap = false;
+        }
+        else if (!patchedInExe && bootstrap == "userenv\0" && hasChineseBootstrapDll && hasChinesePatchMod)
+        {
+            // CN Patch (3568677664) and bootstp.dll are present in the game folder; enable bootstp in the
+            // multiplayer copy automatically even if the original exe was not patched first.
+            Encoding.ASCII.GetBytes("bootstp\0").CopyTo(bytes, bootstrapOffset);
+            NeedsChineseBootstrap = true;
+        }
+        else
+        {
+            NeedsChineseBootstrap = patchedInExe;
+        }
 
         // The Mod prompts and recovery calls must match the shipped game.
         Expect(Rva(0x50961f, 0x509b0f), j514 ? 0x020a7ce8u : 0x020a5ce8u);
@@ -46,7 +62,6 @@ internal sealed class FriendsGameImage
         Expect(Rva(0x509c7a, 0x50a16a), 0x00c931e8);
         Replace(Rva(0x521108, 0x521618), new byte[] { 0x74, 0x2a }, new byte[] { 0x74, 0x0a });
         Replace(Rva(0x521112, 0x521622), new byte[] { 0x74, 0x12 }, new byte[] { 0x74, 0 });
-        legacy = (byte[])bytes.Clone();
 
         Replace(Rva(0x53abc8, 0x53b0e8),
             new byte[] { 0x8b, 0x75, 0x08, 0x89, 0xb1, 0xc0, 0, 0, 0 }, new byte[] { 0x6a, 0x01, 0x5e });
@@ -169,26 +184,8 @@ internal sealed class FriendsGameImage
 
     internal void Publish(string path)
     {
-        if (File.Exists(path))
-        {
-            byte[] actual = File.ReadAllBytes(path);
-            if (Matches(actual, bytes))
-                return;
-            bool replace = Matches(actual, legacy);
-            if (!replace && actual.Length == bytes.Length && alternateBootstrap != null)
-            {
-                bool matchesBootstrap = true;
-                for (int index = 0; index < alternateBootstrap.Length; index++)
-                    matchesBootstrap &= actual[bootstrapOffset + index] == alternateBootstrap[index];
-                if (matchesBootstrap)
-                {
-                    Array.Copy(bytes, bootstrapOffset, actual, bootstrapOffset, alternateBootstrap.Length);
-                    replace = Matches(actual, bytes) || Matches(actual, legacy);
-                }
-            }
-            if (!replace)
-                throw new IOException("请先把早期联机副本移入备份目录。");
-        }
+        if (File.Exists(path) && Matches(File.ReadAllBytes(path), bytes))
+            return;
         FriendsInstallation.Publish(path, temporary => File.WriteAllBytes(temporary, bytes));
     }
 }

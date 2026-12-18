@@ -291,17 +291,27 @@ $bytes[$steamOffset + $replacement.Length] = 0
 $alternateBootstrap = $null
 $gameBootstrap = $null
 if ($FriendsOnly) {
-    # The Chinese patch changes the user profile loader name in place.
+    # The Chinese patch (cn_rep+_3568677664) changes the user profile loader name in place.
     $bootstrapOffset = Get-Offset (Get-BuildRva 0x7A1694 0x7A2754)
     $bootstrapName = $ascii.GetString($bytes, $bootstrapOffset, 8)
+    $bootstrapCandidate = Join-Path $game 'bootstp.dll'
+    $hasChineseMod = (Test-Path -LiteralPath (Join-Path $game 'mods/cn_rep+_3568677664') -PathType Container) -or
+        (Test-Path -LiteralPath (Join-Path $game 'mods/rgon_cn_rep+_3630337418') -PathType Container)
     if ($bootstrapName -ceq "bootstp`0") {
-        $alternateBootstrap = $ascii.GetBytes("userenv`0")
-        $gameBootstrap = Join-Path $game 'bootstp.dll'
-        if (!(Test-Path -LiteralPath $gameBootstrap -PathType Leaf)) {
-            throw '游戏程序已打过中文补丁，但缺少 bootstp.dll。请用汉化安装器修复后重试。'
+        if (Test-Path -LiteralPath $bootstrapCandidate -PathType Leaf) {
+            $alternateBootstrap = $ascii.GetBytes("userenv`0")
+            $gameBootstrap = $bootstrapCandidate
+        } else {
+            $ascii.GetBytes("userenv`0").CopyTo($bytes, $bootstrapOffset)
         }
     } elseif ($bootstrapName -ceq "userenv`0") {
-        $alternateBootstrap = $ascii.GetBytes("bootstp`0")
+        if ($hasChineseMod -and (Test-Path -LiteralPath $bootstrapCandidate -PathType Leaf)) {
+            $ascii.GetBytes("bootstp`0").CopyTo($bytes, $bootstrapOffset)
+            $alternateBootstrap = $ascii.GetBytes("userenv`0")
+            $gameBootstrap = $bootstrapCandidate
+        } else {
+            $alternateBootstrap = $ascii.GetBytes("bootstp`0")
+        }
     }
 
     # 本地 Mod 提示与重启提示转到联机准备检查的正常返回。
@@ -374,6 +384,12 @@ if ($Action -eq 'Prepare' -or ($Action -eq 'Launch' -and $requiresPreparation)) 
     $sameExecutable = $true
     foreach ($dll in Get-ChildItem -LiteralPath $game -Filter '*.dll' -File) {
         if ($dll.Name -ine 'bm_steam.dll') { Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $install $dll.Name) -Force }
+    }
+    if ($gameBootstrap -or $hasChineseMod) {
+        $bypassFile = Join-Path $install 'cn_check_bypass.it'
+        if (!(Test-Path -LiteralPath $bypassFile -PathType Leaf)) {
+            [IO.File]::WriteAllText($bypassFile, 'Better Multiplayer')
+        }
     }
     $sameBootstrap = $true
     foreach ($name in 'resources', 'mods', 'data', 'tools') {

@@ -191,8 +191,8 @@ static uint64_t __thiscall create_lobby(Matchmaking *self, int type, int limit)
     }
     if (creating_now(GetTickCount64())) {
         if (report)
-            report("Friend lobby create already pending.\r\n");
-        return 0;
+            report("Clearing previous pending lobby create before starting a new one.\r\n");
+        pending_create = 0;
     }
     cancel_join();
     pending_create = METHOD(uint64_t, 13, (Matchmaking *, int, int))(stock, type, limit);
@@ -298,6 +298,7 @@ void bm_friends_set_reporter(void (*reporter)(const char *))
 static void __thiscall leave_lobby(Matchmaking *self, uint64_t lobby)
 {
     (void)self;
+    pending_create = 0;
     bm_forget_friends_lobby(lobby);
     METHOD(void, 15, (Matchmaking *, uint64_t))(stock, lobby);
 }
