@@ -33,6 +33,8 @@ namespace BetterMultiplayer
         private const string MenuId = "2494192799";
         private const string MenuKey = "ModConfigSave";
         private const string GoodTripPlusId = "3813175350";
+        private const string MinimapId = "1978904635";
+        private const string IncompleteMap = "incomplete-minimapi";
         private const string DesyncGuardId = "3760197742";
         private const string TimeMachineId = "2617557401";
         private const string TimeMachineFixedId = "3169946719";
@@ -108,7 +110,7 @@ namespace BetterMultiplayer
         private bool IsClientOnlyMod(string path, ModEntry entry)
         {
             if (entry.Id == TimeMachineId || FullSlotSyncIds.Contains(entry.Id) ||
-                entry.Id == GoodTripPlusId || entry.Id == MenuId)
+                entry.Id == GoodTripPlusId || entry.Id == MinimapId || entry.Id == MenuId)
                 return false;
             if (KnownClientOnlyIds.Contains(entry.Id) || userClientOnly.Contains(entry.Id) ||
                 userClientOnly.Contains(entry.Folder) || userClientOnly.Contains(Path.GetFileName(path)))
@@ -209,6 +211,36 @@ namespace BetterMultiplayer
             }
         }
 
+        private static string MinimapVersion(string root, string version)
+        {
+            string scripts = Path.Combine(root, "scripts", "minimapapi");
+            string ui = Path.Combine(root, "resources", "gfx", "ui");
+            foreach (string file in new[] {Path.Combine(root, "main.lua"), Path.Combine(root, "scripts", "minimapapi.lua"),
+                Path.Combine(scripts, "init.lua"), Path.Combine(scripts, "main.lua"), Path.Combine(scripts, "version.lua"),
+                Path.Combine(scripts, "config.lua"), Path.Combine(scripts, "data.lua"), Path.Combine(scripts, "cache.lua"),
+                Path.Combine(ui, "minimap1.anm2"), Path.Combine(ui, "minimap2.anm2")})
+            {
+                if (!File.Exists(file) || !Plain(file) || new FileInfo(file).Length == 0)
+                    return IncompleteMap;
+            }
+            string init = Path.Combine(scripts, "init.lua");
+            if (new FileInfo(init).Length > 65536) return IncompleteMap;
+            foreach (Match require in Regex.Matches(File.ReadAllText(init),
+                @"(?m)^\s*require\s*\(?\s*['""]scripts\.minimapapi\.([a-zA-Z0-9_]+)['""]"))
+            {
+                string module = Path.Combine(scripts, require.Groups[1].Value + ".lua");
+                if (!File.Exists(module) || !Plain(module) || new FileInfo(module).Length == 0)
+                    return IncompleteMap;
+            }
+            // Workshop metadata and the loaded Lua API can have distinct versions.
+            string path = Path.Combine(scripts, "version.lua");
+            if (new FileInfo(path).Length > 65536) return IncompleteMap;
+            string code = File.ReadAllText(path);
+            Match major = Regex.Match(code, @"(?m)^\s*MinimapAPI\.MajorVersion\s*=\s*([0-9]{1,6})\b");
+            Match minor = Regex.Match(code, @"(?m)^\s*MinimapAPI\.MinorVersion\s*=\s*([0-9]{1,6})\b");
+            return major.Success && minor.Success ? version + "+api." + major.Groups[1].Value + "." + minor.Groups[1].Value : version;
+        }
+
         private static Installed ReadMod(string path, string workshop, List<string> blocked = null)
         {
             string actualFolder = Path.GetFileName(path);
@@ -238,6 +270,8 @@ namespace BetterMultiplayer
             if (!SafeFolder(folder))
                 throw new IOException("请核对 Mod 目录名「" + folder + "」。");
             string version = ((string)xml.Element("version") ?? "").Trim();
+            if (resolvedId == MinimapId)
+                version = MinimapVersion(path, version);
             if (version.Length > 120)
                 throw new IOException("请核对 Mod 版本「" + folder + "」。");
             if (workshop != null && WorkshopId(id) && workshop != id)
@@ -273,7 +307,8 @@ namespace BetterMultiplayer
 
         private void PublishInstalled(List<Installed> installed)
         {
-            Publish(Path.Combine(session, "installed.txt"), String.Join(",", installed.Select(item => item.Entry.Id)
+            Publish(Path.Combine(session, "installed.txt"), String.Join(",", installed.Where(item =>
+                item.Entry.Id != MinimapId || item.Entry.Version != IncompleteMap).Select(item => item.Entry.Id)
                 .Where(WorkshopId).Distinct(StringComparer.Ordinal)), Utf8);
         }
 
@@ -378,7 +413,7 @@ namespace BetterMultiplayer
             {
                 if (mod != null)
                     mod.Name = WorkshopId(mod.Id) && label < labels.Length ? labels[label++] : mod.Folder;
-                if (mod == null || KnownClientOnlyIds.Contains(mod.Id) || !SafeFolder(mod.Folder) || IsBlockedMod(mod.Id, mod.Name, mod.Folder) ||
+                if (mod == null || (mod.Id == MinimapId && mod.Version == IncompleteMap) || KnownClientOnlyIds.Contains(mod.Id) || !SafeFolder(mod.Folder) || IsBlockedMod(mod.Id, mod.Name, mod.Folder) ||
                     mod.Version == null || mod.Version.Length > 120 || (WorkshopId(mod.Id) && mod.Name != DisplayName(mod.Name, mod.Folder)) ||
                     (!WorkshopId(mod.Id) && mod.Id != "local:" + mod.Folder) ||
                     !ids.Add(mod.Id) || !folders.Add(mod.Folder) || mod.Settings == null)
@@ -495,7 +530,8 @@ namespace BetterMultiplayer
         private bool Apply()
         {
             string hostWire = File.ReadAllText(Path.Combine(session, "host.txt"), Utf8);
-            var profile = Decode(hostWire);
+            bool repairMap = hostWire == "MiniMAPI";
+            var profile = repairMap ? new ModProfile { Enabled = true } : Decode(hostWire);
             var locations = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var line in File.ReadAllLines(Path.Combine(session, "items.txt"), Utf8))
             {
@@ -506,6 +542,16 @@ namespace BetterMultiplayer
                 locations.Add(pair[0], pair[1]);
             }
             var installed = InstalledMods();
+            if (repairMap)
+            {
+                var map = installed.FirstOrDefault(item => item.Entry.Id == MinimapId && item.Entry.Version != IncompleteMap);
+                string source;
+                if (map == null && locations.TryGetValue(MinimapId, out source) && Directory.Exists(source) && Plain(source))
+                    map = ReadMod(source, MinimapId);
+                if (map == null || map.Entry.Version == IncompleteMap || map.Entry.Folder != "minimapi")
+                    throw new IOException("请在 Steam 工坊更新 MiniMAPI（1978904635）后重新建房。");
+                profile.Mods.Add(map.Entry);
+            }
             var chosen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var actions = new List<Action>();
             var undo = new Stack<Action>();
@@ -556,9 +602,9 @@ namespace BetterMultiplayer
                 chosen.Add(target, mod.Id);
                 var flag = Path.Combine(target, "disable.it");
                 actions.Add(() => ChangeFile(flag, null, Utf8, backup, undo));
-                PlanSettings(mod, actions, backup, undo);
+                if (!repairMap) PlanSettings(mod, actions, backup, undo);
             }
-            if (profile.Enabled)
+            if (profile.Enabled && !repairMap)
             {
                 foreach (var extra in installed.Where(item => !item.ClientOnly && !chosen.ContainsKey(item.Path)))
                 {
@@ -571,6 +617,13 @@ namespace BetterMultiplayer
             {
                 foreach (var change in actions)
                     change();
+                if (repairMap)
+                {
+                    var enabled = EnabledMods(InstalledMods(), new List<string>());
+                    if (!enabled.Any(item => item.Entry.Id == MinimapId && item.Entry.Version == profile.Mods[0].Version))
+                        throw new IOException("请检查 MiniMAPI 安装目录。");
+                    return true;
+                }
                 Export(profile.Enabled);
                 string localWire = File.ReadAllText(Path.Combine(session, "local.txt"), Utf8);
                 if (localWire.Split('\n')[3] != hostWire.Split('\n')[3])

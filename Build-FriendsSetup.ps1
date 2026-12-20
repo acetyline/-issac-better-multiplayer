@@ -9,7 +9,7 @@ $transport = Join-Path $release 'Native-P2P/transport'
 $sources = 'FriendsSetup.cs', 'FriendsGameImage.cs', 'FriendsLauncher.cs' |
     ForEach-Object { Join-Path $PSScriptRoot "installer/$_" }
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework/v4.0.30319/csc.exe'
-$name = 'BetterMultiplayer-0.5.0-Friends-Mods-Setup.exe'
+$name = 'BetterMultiplayer-0.5.3-Friends-Mods-Setup.exe'
 $output = Join-Path $release $name
 $staging = Join-Path $release ('.setup-' + [guid]::NewGuid().ToString('N'))
 $temporary = Join-Path $staging $name

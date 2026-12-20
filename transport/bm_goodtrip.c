@@ -55,7 +55,7 @@ static int (__cdecl *const *stock_pcall)(Lua *, int, int, int, intptr_t, LuaCont
 static void (__cdecl *stock_lua_unref)(Lua *, int, int);
 static void (__cdecl *stock_lua_close)(Lua *);
 static Lua *live_lua_state;
-static bool mod_scripts_failed;
+static bool mod_scripts_failed, minimap_ready;
 static bool installed, initialized, rng_initialized, desync_guard_initialized, goodtrip_plus_loaded, timemachine_ready = true;
 
 static const char companion[] = {
@@ -127,10 +127,21 @@ static void extract_goodtrip_assets(void)
         WCHAR file_path[1024];
         if (_snwprintf(file_path, ARRAYSIZE(file_path), L"%ls\\%ls", dir, assets[i].name) < 0)
             continue;
-        WIN32_FILE_ATTRIBUTE_DATA info;
-        if (GetFileAttributesExW(file_path, GetFileExInfoStandard, &info) &&
-            info.nFileSizeHigh == 0 && info.nFileSizeLow == (DWORD)assets[i].size)
-            continue;
+        FILE *in = _wfopen(file_path, L"rb");
+        if (in) {
+            unsigned char block[4096];
+            size_t pos = 0;
+            while (pos < assets[i].size) {
+                size_t count = assets[i].size - pos;
+                if (count > sizeof(block)) count = sizeof(block);
+                if (fread(block, 1, count, in) != count || memcmp(block, assets[i].data + pos, count))
+                    break;
+                pos += count;
+            }
+            const bool matches = pos == assets[i].size && fgetc(in) == EOF && !ferror(in);
+            fclose(in);
+            if (matches) continue;
+        }
         FILE *out = _wfopen(file_path, L"wb");
         if (!out)
             continue;
@@ -196,7 +207,8 @@ static int __cdecl pack_frame(unsigned action, FrameInput *frame, void *device)
 {
     if (action != MAP_ACTION || !device || !frame)
         return native_action_bit(action);
-    if (friend_room_role() != ROLE_HOST)
+    const int role = friend_room_role();
+    if (!role)
         return NO_WIRE_BIT;
     void **methods = *(void ***)device;
     bool (__thiscall *pressed)(void *, unsigned) = methods[DEVICE_PRESSED / sizeof(void *)];
@@ -208,12 +220,20 @@ static int __cdecl pack_frame(unsigned action, FrameInput *frame, void *device)
         map_device = map_held ? device : NULL;
         map_sample = now;
     }
+    if (role != ROLE_HOST)
+        goto done;
     if (transmit.device == device && frame->number == transmit.last_frame) {
         pack_symbol(frame, transmit.last_symbol);
         goto done;
     }
-    if (!transmit.position || (transmit.position > 1 && transmit.device != device))
+    if (!transmit.position)
         goto done;
+    if (transmit.position > 1 && transmit.device != device) {
+        const uint32_t elapsed = frame->number - transmit.last_frame;
+        if (elapsed <= 1 || elapsed >= 0x80000000u)
+            goto done;
+        transmit.position = 1;
+    }
     transmit.device = device;
     unsigned position = transmit.position - 1;
     if (position && frame->number != transmit.last_frame + 1)
@@ -296,7 +316,7 @@ static int __cdecl room_role_lua(Lua *state)
 static int __cdecl input_lua(Lua *state)
 {
     AcquireSRWLockShared(&input_lock);
-    const bool held = map_held;
+    const bool held = map_held && GetTickCount64() - map_sample < 500;
     ReleaseSRWLockShared(&input_lock);
     lua_push_bool(state, held);
     return 1;
@@ -562,7 +582,7 @@ static void __cdecl close_lua(Lua *state)
 {
     if (state == live_lua_state) {
         live_lua_state = NULL;
-        initialized = rng_initialized = desync_guard_initialized = goodtrip_plus_loaded = false;
+        initialized = rng_initialized = desync_guard_initialized = goodtrip_plus_loaded = minimap_ready = false;
         bm_goodtrip_reset();
     }
     stock_lua_close(state);
@@ -599,7 +619,7 @@ typedef struct {
 } ScriptEdit;
 
 static bool prepare_script(Lua *state, const char *path, size_t path_length,
-                           const ScriptEdit *edits, size_t edit_count, bool optional)
+                           const ScriptEdit *edits, size_t edit_count, size_t required)
 {
     if (!path || !path_length || path_length > 32767 || lua_top(state) < 1)
         return false;
@@ -635,11 +655,8 @@ static bool prepare_script(Lua *state, const char *path, size_t path_length,
             const char *before = edits[i].before, *after = edits[i].after;
             const size_t old_length = strlen(before), new_length = strlen(after);
             char *draw = strstr(source, before);
-            if (!draw && optional) {
-                free(chunk);
-                free(source);
-                return true;
-            }
+            if (!draw && i >= required)
+                continue;
             if (!draw || strstr(draw + old_length, before)) {
                 complete = false;
                 break;
@@ -667,22 +684,47 @@ static bool prepare_script(Lua *state, const char *path, size_t path_length,
 
 static bool prepare_timemachine(Lua *state, const char *path, size_t length, bool fixed)
 {
-    static const ScriptEdit legacy = {
-        "math.floor(tmmc.speed[i]-0.5+math.random())",
-        "math.floor(tmmc.speed[i]-0.5+BetterMultiplayerRng.TimeMachine(slot.InitSeed, pl.InitSeed))"
+    // Extra ticks may remove the machine or replace a player during a callback.
+    static const ScriptEdit legacy[] = {
+        { "math.floor(tmmc.speed[i]-0.5+math.random())",
+          "math.floor(tmmc.speed[i]-0.5+BetterMultiplayerRng.TimeMachine(slot.InitSeed, pl.InitSeed))" },
+        { "tmmc.player = {Isaac.GetPlayer(0)}", "tmmc.player = {}" },
+        { "local pl = tmmc.player[i]", "if i > Game():GetNumPlayers() then break end "
+          "local pl = Isaac.GetPlayer(i-1)" },
+        { "if pl.Position:Distance(slot.Position)", "if pl and pl:Exists() and not pl:IsDead() "
+          "and slot:Exists() and pl.Position:Distance(slot.Position)" },
+        { "slot:Update()", "if not slot:Exists() then break end slot:Update() "
+          "if not slot:Exists() or not pl:Exists() or pl:IsDead() then break end" },
+        { "\n            pl:Update()", "\n            pl:Update() "
+          "if not pl:Exists() or pl:IsDead() then break end" }
     };
-    static const ScriptEdit shifted = {
-        "if shifted_pads and slot < 16 then",
-        "if shifted_pads and slot < 16 and not BetterMultiplayerRng.Online() then"
+    static const ScriptEdit fixed_edits[] = {
+        { "if shifted_pads and slot < 16 then",
+          "if shifted_pads and slot < 16 and not BetterMultiplayerRng.Online() then" },
+        { "elseif tmmc.enableModded and can_pump then",
+          "elseif tmmc.enableModded and can_pump and not BetterMultiplayerRng.Online() then" },
+        { "local ent = target.ent", "local ent = target.ent "
+          "if not player or not player:Exists() or player:IsDead() or not ent:Exists() then break end" },
+        { "slot:Update()", "if not slot:Exists() then break end slot:Update() "
+          "if not slot:Exists() or not player:Exists() or player:IsDead() then break end" },
+        { "local oldPosition = player.Position", "if not slot:Exists() or not player:Exists() or player:IsDead() "
+          "then break end local oldPosition = player.Position" },
+        { "\n        player:Update()", "\n        player:Update() "
+          "if not player:Exists() or player:IsDead() or not slot:Exists() then break end" },
+        { "\n            player:Update()", "\n            player:Update() "
+          "if not player:Exists() or player:IsDead() or not slot:Exists() then break end" },
+        { "chest:Update()", "if not chest:Exists() then break end chest:Update()" }
     };
-    return prepare_script(state, path, length, fixed ? &shifted : &legacy, 1, fixed);
+    return fixed ? prepare_script(state, path, length, fixed_edits, ARRAYSIZE(fixed_edits), 0)
+                 : prepare_script(state, path, length, legacy, ARRAYSIZE(legacy), 1);
 }
 
 static void prepare_goodtrip_plus(Lua *state, const char *main_path, size_t main_length)
 {
     static const char before[] = "player:SetShootingCooldown(2)";
     static const char after[] =
-        "if not (BetterMultiplayerRng and BetterMultiplayerRng.Online and BetterMultiplayerRng.Online()) then player:SetShootingCooldown(2) end";
+        "if gt._bmMapRole and gt._bmMapRole() == 0 then player:SetShootingCooldown(2) end";
+    static const char marker[] = "\ngt._bmMapPatched = true\n";
     if (!main_path || main_length < 8 || !script_ends_with(main_path, main_length, "main.lua") ||
         !lua_getglobal || !lua_getfield || !lua_setfield || !lua_check_stack(state, 4))
         return;
@@ -722,7 +764,7 @@ static void prepare_goodtrip_plus(Lua *state, const char *main_path, size_t main
         return;
     }
 
-    char *source = malloc((size_t)size + sizeof(after) + 1);
+    char *source = malloc((size_t)size + sizeof(after) + sizeof(marker));
     char *chunk = malloc(gtp_len + 2);
     const bool read_ok = source && chunk && fread(source, 1, (size_t)size, file) == (size_t)size;
     fclose(file);
@@ -730,12 +772,15 @@ static void prepare_goodtrip_plus(Lua *state, const char *main_path, size_t main
         size_t cur_size = (size_t)size;
         source[cur_size] = '\0';
         char *hit = strstr(source, before);
-        if (hit && !strstr(hit + sizeof(before) - 1, before)) {
+        if (hit && strstr(source, "SetShootingCooldown") == hit + sizeof("player:") - 1 &&
+            !strstr(hit + sizeof(before) - 1, "SetShootingCooldown")) {
             const size_t old_len = sizeof(before) - 1;
             const size_t new_len = sizeof(after) - 1;
             memmove(hit + new_len, hit + old_len, cur_size - (size_t)(hit - source) - old_len + 1);
             memcpy(hit, after, new_len);
             cur_size = cur_size - old_len + new_len;
+            memcpy(source + cur_size, marker, sizeof(marker));
+            cur_size += sizeof(marker) - 1;
             chunk[0] = '@';
             memcpy(chunk + 1, gtp_path, gtp_len + 1);
             const size_t skip_bom = cur_size >= 3 && memcmp(source, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;
@@ -765,7 +810,7 @@ static bool prepare_range_fix(Lua *state, const char *path, size_t length)
           "if scale ~= scale or scale <= 0 or scale == math.huge then return end; "
           "scale = math.min(scale, 8);" }
     };
-    return prepare_script(state, path, length, edits, ARRAYSIZE(edits), true);
+    return prepare_script(state, path, length, edits, ARRAYSIZE(edits), 0);
 }
 
 static bool run_companion(Lua *state, const char *name, const char *code, size_t length,
@@ -826,6 +871,13 @@ static int __cdecl run_script(Lua *state, int args, int results, int err, intptr
         timemachine_ready = timemachine_ready && rng_initialized && lua_check_stack(state, 2) &&
                             prepare_timemachine(state, path, length, timemachine_fixed);
 
+    // Nested includes can replace the game's current script string during pcall.
+    char script_name[1024];
+    if (is_mod_main) {
+        size_t shown = length < sizeof(script_name) ? length : sizeof(script_name) - 1;
+        memcpy(script_name, path, shown);
+        script_name[shown] = 0;
+    }
     const int result = (*stock_pcall)(state, args, results, err, context, next);
     if (timemachine_legacy) {
         timemachine_ready &= result == 0;
@@ -836,19 +888,29 @@ static int __cdecl run_script(Lua *state, int args, int results, int err, intptr
         report(timemachine_ready ? "TimeMachine [Fixed] shared RNG ready.\r\n" :
                                    "TimeMachine [Fixed] shared RNG could not be installed.\r\n");
     }
+    if (is_mod_main && result == 0 && !minimap_ready && initialized && lua_check_stack(state, 4)) {
+        const int top = lua_top(state);
+        minimap_ready = lua_getglobal(state, "MinimapAPI") == 5 &&
+                        lua_getfield(state, -1, "GetConfig") == 6 &&
+                        lua_getfield(state, -2, "IsLarge") == 6 &&
+                        lua_getfield(state, -3, "GetLevel") == 6;
+        lua_reset_top(state, top);
+        if (minimap_ready)
+            report("MiniMAPI Lua interface ready.\r\n");
+    }
     if (goodtrip_plus && result == 0) {
         goodtrip_plus_loaded = true;
-        report("GoodTripPlus lockstep bridge active.\r\n");
+        report("GoodTripPlus main script loaded.\r\n");
     }
     if (!startup) {
         if (is_mod_main && result != 0) {
             mod_scripts_failed = true;
             report("Mod script failed during startup.");
-            report(path);
+            report(script_name);
         }
         return result;
     }
-    initialized = rng_initialized = desync_guard_initialized = goodtrip_plus_loaded = false;
+    initialized = rng_initialized = desync_guard_initialized = goodtrip_plus_loaded = minimap_ready = false;
     mod_scripts_failed = false;
     timemachine_ready = true;
     if (result || !load_lua_api()) {
@@ -955,6 +1017,11 @@ bool bm_goodtrip_install(int (*room_role)(void), uint64_t (*room_owner)(void), v
         VirtualProtect(sites[count], 6, access[count], &discarded);
     }
     return installed;
+}
+
+bool bm_minimap_ready(void)
+{
+    return minimap_ready;
 }
 
 bool bm_mod_scripts_ready(void)

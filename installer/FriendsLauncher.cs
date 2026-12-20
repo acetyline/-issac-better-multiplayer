@@ -184,28 +184,30 @@ internal sealed class FriendsLauncher
         DateTime nextClose = DateTime.MinValue;
         while (!process.WaitForExit(300))
         {
-            if (problem.Length == 0)
-                problem = SyncError(ReadSession(session, "error.txt"));
-            if (problem.Length == 0 && route.Length == 0)
+            string issue = SyncError(ReadSession(session, "error.txt"));
+            if (issue != problem)
+            {
+                problem = issue;
+                if (issue.Length != 0) Note(issue);
+            }
+            if (route.Length == 0)
             {
                 string request = ReadSession(session, "scan.txt");
                 Match match = ScanRequest.Match(request);
                 if (match.Success && request != scanned)
                 {
-                    try
-                    {
-                        RunModSync(helper, "scan", session, match.Groups[1].Value);
-                        FriendsInstallation.Publish(Path.Combine(session, "scan-ready.txt"), path => File.WriteAllText(path, request));
-                        scanned = request;
-                    }
-                    catch (IOException error) { problem = error.Message; }
-                    catch (Win32Exception error) { problem = error.Message; }
+                    string result = request;
+                    try { RunModSync(helper, "scan", session, match.Groups[1].Value); }
+                    catch (IOException error) { Note(error.Message); result = "!" + request; }
+                    catch (Win32Exception error) { Note(error.Message); result = "!" + request; }
+                    FriendsInstallation.Publish(Path.Combine(session, "scan-ready.txt"), path => File.WriteAllText(path, result));
+                    scanned = request;
                 }
                 string candidate = ReadSession(session, "apply.txt");
                 if (JoinRoute.IsMatch(candidate))
                     route = candidate;
             }
-            if ((route.Length != 0 || problem.Length != 0) && DateTime.UtcNow >= nextClose)
+            if (route.Length != 0 && DateTime.UtcNow >= nextClose)
             {
                 if (nextClose == DateTime.MinValue)
                     Note("Closing game process " + process.Id + " for Mod synchronization.");
@@ -216,10 +218,6 @@ internal sealed class FriendsLauncher
             }
         }
         Note("Game process " + process.Id + " exited with code " + process.ExitCode + ".");
-        if (problem.Length == 0)
-            problem = SyncError(ReadSession(session, "error.txt"));
-        if (problem.Length != 0)
-            throw new IOException(problem);
         if (route.Length == 0)
             route = ReadSession(session, "apply.txt");
         return JoinRoute.IsMatch(route) ? route : "";
@@ -229,9 +227,11 @@ internal sealed class FriendsLauncher
     {
         switch (issue)
         {
+            case "scan": return "请检查 Mod 设置后重新进房。";
             case "setup": return "请用新版好友联机安装程序重新安装 Mod 同步组件。";
             case "goodtrip": return "内置快传没有加载。请重新启动游戏，并检查 transport.log。";
             case "rng": return "共享随机数初始化失败。若已启用 TimeMachine，请检查它的版本和 transport.log。";
+            case "minimapi": return "请重启游戏加载 MiniMAPI（1978904635），并检查 log.txt 的脚本记录。";
             case "scripts": return "Mod 脚本加载失败。请查看 transport.log 中的脚本路径和游戏日志。";
             case "roster": return "请检查联机角色列表和角色 Mod 加载顺序。";
             case "manifest": return "请房主检查已启用的 Mod 并重新建房。";

@@ -62,7 +62,7 @@ $game = [IO.Path]::GetFullPath($GameDirectory)
 $stock = if ($OriginalExecutable) { [IO.Path]::GetFullPath($OriginalExecutable) } else { Join-Path $game 'isaac-ng.exe' }
 if (!$OriginalExecutable -and $FriendsOnly -and [IO.File]::Exists($stock)) {
     $entry = try { [Reflection.AssemblyName]::GetAssemblyName($stock).Name } catch [BadImageFormatException] { $null }
-    if ($entry -in 'BetterMultiplayer-0.5.0-Friends-Mods-Setup', 'BetterMultiplayer-0.4.0-Friends-Mods-Setup', 'BetterMultiplayer-0.3.0-preview-J511-Friends-Mods-Setup') {
+    if ($entry -in 'BetterMultiplayer-0.5.3-Friends-Mods-Setup', 'BetterMultiplayer-0.5.2-Friends-Mods-Setup', 'BetterMultiplayer-0.5.1-Friends-Mods-Setup', 'BetterMultiplayer-0.5.0-Friends-Mods-Setup', 'BetterMultiplayer-0.4.0-Friends-Mods-Setup', 'BetterMultiplayer-0.3.0-preview-J511-Friends-Mods-Setup') {
         $stock = Join-Path $game 'isaac-ng.bettermultiplayer-original.exe'
     }
 }
@@ -197,36 +197,31 @@ function Wait-ModSyncGame {
     $problem = ''
     $route = ''
     while (!$Process.WaitForExit(300)) {
-        if (!$problem -and (Test-Path -LiteralPath $errorFile -PathType Leaf)) {
+        if (Test-Path -LiteralPath $errorFile -PathType Leaf) {
             $issue = [IO.File]::ReadAllText($errorFile).Trim()
-            switch ($issue) {
-                'setup' { $problem = '请用新版好友联机安装程序重新安装 Mod 同步组件。' }
-                'goodtrip' { $problem = '内置快传没有加载。请重新启动游戏，并检查 transport.log。' }
-                'rng' { $problem = '共享随机数初始化失败。若已启用 TimeMachine，请检查它的版本和 transport.log。' }
-                'scripts' { $problem = 'Mod 脚本加载失败。请查看 transport.log 中的脚本路径和游戏日志。' }
-                'roster' { $problem = '请检查联机角色列表和角色 Mod 加载顺序。' }
-                'manifest' { $problem = '请房主检查已启用的 Mod 并重新建房。' }
-                'timeout' { $problem = 'Mod 同步已超时。请在 Steam 的下载页面检查工坊项目后重新加入。' }
-            }
+            if ($issue -and $issue -ne $problem) { Write-LaunchLog "Mod sync error $issue" }
+            $problem = $issue
         }
-        if (!$problem -and !$route -and (Test-Path -LiteralPath $scan -PathType Leaf)) {
+        if (!$route -and (Test-Path -LiteralPath $scan -PathType Leaf)) {
             $request = [IO.File]::ReadAllText($scan).Trim()
             if ($request -match '^[0-9]{1,20} ([01]) [0-9]{1,20}$' -and $request -ne $scanned) {
-                try {
-                    Invoke-ModSync -Operation scan -Session $Session -ModsEnabled $Matches[1]
-                    [IO.File]::WriteAllText((Join-Path $Session 'scan-ready.txt'), $request)
-                    $scanned = $request
-                } catch { $problem = $_.Exception.Message }
+                $result = $request
+                try { Invoke-ModSync -Operation scan -Session $Session -ModsEnabled $Matches[1] }
+                catch {
+                    Write-LaunchLog $_.Exception.Message
+                    $result = '!' + $request
+                }
+                [IO.File]::WriteAllText((Join-Path $Session 'scan-ready.txt'), $result)
+                $scanned = $request
             }
         }
-        if (!$problem -and !$route -and (Test-Path -LiteralPath $apply -PathType Leaf)) {
+        if (!$route -and (Test-Path -LiteralPath $apply -PathType Leaf)) {
             $request = [IO.File]::ReadAllText($apply).Trim()
             if ($request -match '^[0-9]{1,20} [0-9]{1,20}$') { $route = $request }
         }
-        if (($route -or $problem) -and [DateTime]::UtcNow -ge $nextClose) {
+        if ($route -and [DateTime]::UtcNow -ge $nextClose) {
             if ($nextClose -eq [DateTime]::MinValue) {
-                $reason = if ($problem) { 'Mod sync reported an error.' } else { 'Mod sync requested a restart.' }
-                Write-LaunchLog "Closing game process $($Process.Id). $reason"
+                Write-LaunchLog "Closing game process $($Process.Id) for Mod synchronization."
             }
             $Process.Refresh()
             try { [void]$Process.CloseMainWindow() }
@@ -235,10 +230,6 @@ function Wait-ModSyncGame {
         }
     }
     Write-LaunchLog "Game process $($Process.Id) exited with code $($Process.ExitCode)."
-    if (!$problem -and (Test-Path -LiteralPath $errorFile -PathType Leaf)) {
-        $problem = "Mod 同步错误 $([IO.File]::ReadAllText($errorFile).Trim())"
-    }
-    if ($problem) { throw $problem }
     if (!$route -and (Test-Path -LiteralPath $apply -PathType Leaf)) {
         $request = [IO.File]::ReadAllText($apply).Trim()
         if ($request -match '^[0-9]{1,20} [0-9]{1,20}$') { $route = $request }

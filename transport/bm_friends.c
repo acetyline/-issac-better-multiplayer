@@ -22,7 +22,7 @@ static const char public_key[] = "bettermultiplayer_j511_public";
 static const char member_key[] = "bettermultiplayer_j511_transport";
 static const char sync_member[] = "bm_j511_mod_ready";
 static const char j511_protocol[] = "friends-v1", j514_protocol[] = "friends-v2";
-static const char j511_sync_protocol[] = "friends-vd", j514_sync_protocol[] = "friends-ve";
+static const char j511_sync_protocol[] = "friends-vj", j514_sync_protocol[] = "friends-vk";
 static const char roster_prefix[] = "bm_j511_roster_";
 static char roster_parts[ROSTER_PARTS][ROSTER_PART_SIZE];
 static char ready_value[8];
@@ -469,7 +469,7 @@ bool bm_friends_mark_synced(uint64_t lobby)
     size_t left = strlen(roster);
     while (left && roster_count < ROSTER_PARTS) {
         size_t length = left < ROSTER_PART_SIZE ? left : ROSTER_PART_SIZE - 1;
-        while (((unsigned char)part[length] & 0xc0) == 0x80)
+        while (length && ((unsigned char)part[length] & 0xc0) == 0x80)
             --length;
         if (!length)
             return false;

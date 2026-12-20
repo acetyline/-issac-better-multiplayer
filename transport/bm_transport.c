@@ -15,6 +15,7 @@
 #include "bm_recovery.h"
 #include "bm_room_recovery.h"
 #include "bm_settings.h"
+#include "bm_runtime.h"
 #include "bm_speed.h"
 
 #if !defined(__i386__) && !defined(_M_IX86)
@@ -320,6 +321,8 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
         const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
         const IMAGE_NT_HEADERS32 *pe = (const IMAGE_NT_HEADERS32 *)(image + dos->e_lfanew);
         bm_game_j514 = pe->FileHeader.TimeDateStamp == 0x6b0775bf;
+        report(bm_runtime_install() ? "0.5.3 device and window guards ready.\r\n" :
+                                      "0.5.3 runtime guard signature mismatch.\r\n");
         settings_ready = bm_settings_install(bm_friends_only());
         report(settings_ready ? "Session options hooks ready.\r\n" : "Session options hooks unavailable.\r\n");
         if (modsync_enabled())
@@ -401,7 +404,6 @@ static bool lobby_mods_ready(void)
 
 static void recover_lobby(void)
 {
-    Callback *callback = game_lobby_join;
     if (!is_ready())
         return;
 
@@ -420,7 +422,7 @@ static void recover_lobby(void)
         } else {
             bm_modsync_tick(0, local_user, 0);
         }
-        if (!callback || callback->methods->size(callback) != sizeof(GameLobbyJoinRequested)) {
+        if (!game_lobby_join) {
             LeaveCriticalSection(&queue_lock);
             return;
         }
@@ -437,8 +439,11 @@ static void recover_lobby(void)
     if (request.lobby && request.friend_id &&
         (get_friend_relationship(friends, request.friend_id) == STEAM_FRIEND ||
          bm_friends_public_lobby(request.lobby, request.friend_id))) {
-        report("Dispatching the verified lobby join.\r\n");
-        callback->methods->run(callback, &request);
+        Callback *callback = game_lobby_join;
+        if (is_ready() && callback && callback->methods->size(callback) == sizeof(request)) {
+            report("Dispatching the verified lobby join.\r\n");
+            callback->methods->run(callback, &request);
+        }
     }
 }
 
@@ -917,7 +922,7 @@ static void change_lobby(uint64_t lobby)
         for (unsigned i = 0; i < BM_MAX_PEERS; ++i)
             if (peers[i].id)
                 adapter_close(NULL, peers[i].id);
-        if (active_lobby && friends_room_only && recovery_enabled)
+        if (active_lobby && friends_room_only)
             bm_modsync_tick(0, local_user, 0);
         active_lobby = lobby;
         if (lobby && friends_room_only && modsync_enabled())

@@ -11,6 +11,8 @@
 #include <string.h>
 #include <wchar.h>
 
+#define MINIMAP_ID 1978904635ULL
+#define GOODTRIP_PLUS_ID 3813175350ULL
 #define START1 BM_GAME_RVA(0x4f4f97, 0x4f5417)
 #define START2 BM_GAME_RVA(0x4f50b4, 0x4f5534)
 #define START_NATIVE BM_GAME_RVA(0x4f8850, 0x4f8cd0)
@@ -58,9 +60,10 @@ static void status(const WCHAR *title)
 
 static void __thiscall start_if_synced(void *menu)
 {
-    if (ready_callback())
+    if (ready_callback()) {
+        status(NULL);
         native_start(menu);
-    else
+    } else if (!failed)
         status(L"Better Multiplayer – 等待房间成员同步 Mod");
 }
 
@@ -140,6 +143,13 @@ static bool read_file(const WCHAR *name, char *data, size_t cap)
     return complete;
 }
 
+static void sync_error(const char *reason, const WCHAR *title)
+{
+    failed = true;
+    write_file(L"error.txt", reason);
+    status(title);
+}
+
 void bm_modsync_init(HMODULE steam, bool (*start_ready)(void), BmModSyncSend send, bool hooks_ready)
 {
     DWORD length = GetEnvironmentVariableW(L"BETTERMULTIPLAYER_MODSYNC", folder, 1024);
@@ -155,10 +165,11 @@ void bm_modsync_init(HMODULE steam, bool (*start_ready)(void), BmModSyncSend sen
     item_state = (__typeof__(item_state))(void *)GetProcAddress(steam, "SteamAPI_ISteamUGC_GetItemState");
     item_path = (__typeof__(item_path))(void *)GetProcAddress(steam, "SteamAPI_ISteamUGC_GetItemInstallInfo");
     ugc = get_ugc ? get_ugc() : NULL;
-    if (!ugc || !subscribe_item || !item_state || !item_path || !hooks_ready ||
-        !bm_sync_popup_init() || !install_start_gate()) {
+    ready = failed = false;
+    if (!install_start_gate() || !ugc || !subscribe_item || !item_state || !item_path ||
+        !hooks_ready || !bm_sync_popup_init()) {
         ugc = NULL;
-        write_file(L"error.txt", "setup");
+        sync_error("setup", L"Better Multiplayer – 请重新安装联机组件");
         return;
     }
     char reconnect[64] = { 0 };
@@ -173,26 +184,35 @@ void bm_modsync_init(HMODULE steam, bool (*start_ready)(void), BmModSyncSend sen
     }
 }
 
+static size_t read_ids(const char *text, uint64_t *ids);
+static bool includes(const uint64_t *list, size_t count, uint64_t id);
+
 static void mark_ready(uint64_t room)
 {
     if (!bm_goodtrip_ready()) {
-        failed = true;
-        write_file(L"error.txt", "goodtrip");
+        sync_error("goodtrip", L"Better Multiplayer – 请检查快传组件，详见 transport.log");
         return;
     }
     if (!bm_shared_rng_ready()) {
-        failed = true;
-        write_file(L"error.txt", "rng");
+        sync_error("rng", L"Better Multiplayer – 请检查 TimeMachine 版本，详见 transport.log");
         return;
     }
     if (!bm_mod_scripts_ready()) {
-        failed = true;
-        write_file(L"error.txt", "scripts");
+        sync_error("scripts", L"Better Multiplayer – 请检查 Mod 脚本，详见 transport.log");
+        return;
+    }
+    uint64_t ids[MAX_ITEMS];
+    size_t count = read_ids(local_data + 4, ids);
+    if (count > MAX_ITEMS) {
+        sync_error("manifest", L"Better Multiplayer – 请检查 Mod 清单");
+        return;
+    }
+    if (includes(ids, count, MINIMAP_ID) && !bm_minimap_ready()) {
+        sync_error("minimapi", L"Better Multiplayer – 请重启游戏加载 MiniMAPI，详见 log.txt");
         return;
     }
     if (!bm_friends_mark_synced(room)) {
-        failed = true;
-        write_file(L"error.txt", "roster");
+        sync_error("roster", L"Better Multiplayer – 请检查角色 Mod 加载顺序");
         return;
     }
     ready = true;
@@ -211,8 +231,11 @@ static bool read_local_profile(uint64_t room)
     if (!sent_scan)
         sent_scan = write_file(L"scan.txt", scan_request);
     char completed[sizeof(scan_request)];
-    return sent_scan && read_file(L"scan-ready.txt", completed, sizeof(completed)) &&
-           strcmp(completed, scan_request) == 0 && read_file(L"local.txt", local_data, sizeof(local_data));
+    if (!sent_scan || !read_file(L"scan-ready.txt", completed, sizeof(completed)))
+        return false;
+    if (completed[0] == '!' && strcmp(completed + 1, scan_request) == 0)
+        sync_error("scan", L"Better Multiplayer – 请检查 Mod 配置后重新进房，详见 transport.log");
+    return strcmp(completed, scan_request) == 0 && read_file(L"local.txt", local_data, sizeof(local_data));
 }
 
 void bm_modsync_receive(uint64_t peer, const void *data, uint32_t size)
@@ -322,7 +345,7 @@ static bool prepare_preview(const uint64_t *ids, size_t count)
     return true;
 }
 
-static bool confirm_apply(void)
+static bool confirm_apply(bool repair_map)
 {
     if (apply_approved)
         return true;
@@ -347,7 +370,12 @@ static bool confirm_apply(void)
 
     const char *lines[PREVIEW_PAGE_SIZE + 1];
     unsigned count = 0;
-    if (preview_count) {
+    if (repair_map) {
+        snprintf(preview_title, sizeof(preview_title), "MiniMAPI dependency");
+        lines[count++] = installed_locally(MINIMAP_ID) ? "Enable MiniMAPI for GoodTripPlus?" :
+                                                        "Install MiniMAPI [1978904635] from the Workshop?";
+        lines[count++] = "After restart, create a new room.";
+    } else if (preview_count) {
         snprintf(preview_title, sizeof(preview_title), "Workshop Mods to download (%u/%u)", preview_page + 1, pages);
         for (unsigned start = preview_page * PREVIEW_PAGE_SIZE;
              count < PREVIEW_PAGE_SIZE && start + count < preview_count; ++count)
@@ -359,6 +387,50 @@ static bool confirm_apply(void)
     lines[count++] = preview_page + 1 < pages ? "Show the next page?" : "Proceed and restart when ready?";
     bm_sync_popup_show(preview_title, lines, count);
     return false;
+}
+
+static void prepare_host(uint64_t room)
+{
+    uint64_t ids[MAX_ITEMS];
+    size_t count = read_ids(local_data + 4, ids);
+    if (count > MAX_ITEMS) {
+        sync_error("manifest", L"Better Multiplayer – 请检查房主 Mod 清单");
+        return;
+    }
+    const bool enabled = includes(ids, count, MINIMAP_ID);
+    if (!enabled && !includes(ids, count, GOODTRIP_PLUS_ID)) {
+        mark_ready(room);
+        return;
+    }
+    if (!read_file(L"installed.txt", installed_data, sizeof(installed_data)))
+        return;
+    const bool present = installed_locally(MINIMAP_ID);
+    if (enabled && present) {
+        mark_ready(room);
+        return;
+    }
+    if (!confirm_apply(true))
+        return;
+
+    char item[4160] = {0};
+    if (!present) {
+        uint32_t state = item_state(ugc, MINIMAP_ID);
+        if (!(state & SUBSCRIBED) && !request_count && subscribe_item(ugc, MINIMAP_ID))
+            requested[request_count++] = MINIMAP_ID;
+        if (workshop_pending(state)) {
+            status(L"Better Multiplayer – Steam 正在准备 MiniMAPI");
+            return;
+        }
+        uint64_t length;
+        uint32_t stamp;
+        char path[4096];
+        if (!item_path(ugc, MINIMAP_ID, &length, path, sizeof(path), &stamp))
+            return;
+        snprintf(item, sizeof(item), "1978904635\t%s\n", path);
+    }
+    // A restarted host creates a fresh lobby. Zero skips guest rejoin.
+    apply_requested = write_file(L"items.txt", item) && write_file(L"host.txt", "MiniMAPI") &&
+                      write_file(L"apply.txt", "0 0");
 }
 
 static void prepare_guest(uint64_t room, uint64_t owner)
@@ -380,12 +452,11 @@ static void prepare_guest(uint64_t room, uint64_t owner)
     if (!read_file(L"installed.txt", installed_data, sizeof(installed_data)))
         installed_data[0] = 0;
     if (count > MAX_ITEMS || (!preview_ready && !prepare_preview(required, count))) {
-        failed = true;
-        write_file(L"error.txt", "manifest");
+        sync_error("manifest", L"Better Multiplayer – 请房主检查 Mod 清单后重新建房");
         return;
     }
     preview_ready = true;
-    if (!confirm_apply())
+    if (!confirm_apply(false))
         return;
 
     bool waiting = false;
@@ -432,6 +503,8 @@ void bm_modsync_tick(uint64_t room, uint64_t local, uint64_t owner)
     const uint64_t now = GetTickCount64();
     if (room_id != room || room_owner != owner) {
         bm_sync_popup_dismiss();
+        if (failed)
+            write_file(L"error.txt", "");
         room_id = room;
         room_owner = owner;
         local_user = local;
@@ -451,14 +524,13 @@ void bm_modsync_tick(uint64_t room, uint64_t local, uint64_t owner)
     if (bm_sync_popup_choice() == BM_SYNC_POPUP_WAITING)
         deadline = now + SYNC_TIMEOUT;
     if (now >= deadline) {
-        failed = true;
-        write_file(L"error.txt", "timeout");
+        sync_error("timeout", L"Better Multiplayer – 同步超时，请检查工坊下载后重新进房");
         return;
     }
     if (!read_local_profile(room))
         return;
     if (local == owner)
-        mark_ready(room);
+        prepare_host(room);
     else
         prepare_guest(room, owner);
 }

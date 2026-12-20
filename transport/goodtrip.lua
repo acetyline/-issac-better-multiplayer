@@ -1,71 +1,183 @@
 local role, mapPressed, send, take, reset, hasGoodTripPlus = ...
 local gt = { Name = "Better Multiplayer GoodTrip" }
 
--- When GoodTripPlus + MinimapAPI are active, let GoodTripPlus drive the Host's
--- native keyboard/controller/mouse minimap cursor and bridge ONLY its teleport
--- execution through Better Multiplayer's 3-frame lockstep channel.
-local plus
-local plus_hold_frames = 0
-local plus_hold_id = 0
-local plus_prev_held = false
+local plus, minimap, plus_key_pressed
+local run_ready, room_pending, level_pending
+local held_frames, hold_id, hold_start, hold_role = 0, 0
+
+local map_ready, plus_ready, cursor_ready, failed_plus
+local last_mode, last_role, last_controller, last_map, last_plus
+local reset_selection
+
+local function read_map()
+    return minimap and minimap == rawget(_G, "MinimapAPI")
+        and type(minimap.Config) == "table" and not minimap.Disable and not minimap:GetConfig("Disable")
+        and type(minimap.GetLevel) == "function" and minimap:GetLevel()
+end
+
+local function map_available()
+    local ok, cells = pcall(read_map)
+    return ok and type(cells) == "table" and next(cells) ~= nil
+end
+
+local function valid_controller()
+    local game = Game()
+    if game:GetNumPlayers() == 0 then return end
+    local p = Isaac.GetPlayer(0)
+    if not p or not p:Exists() then return end
+    local id = math.tointeger(p.ControllerIndex)
+    if id == 4294967294 then id = -2 end
+    if id == -2 or (id and id >= 0 and id <= 3) then return id end
+end
 
 local function plus_ui_active()
-    return plus ~= nil and rawget(_G, "MinimapAPI") ~= nil
+    return plus_ready and run_ready and not room_pending and plus == rawget(_G, "gt")
+        and not Game():IsPaused() and map_available() and valid_controller() ~= nil
 end
 
-local function update_plus_hold_state(current_role)
-    if current_role ~= 1 then
-        plus_hold_frames = 0
-        plus_prev_held = false
+local function clear_hold()
+    held_frames, hold_start, hold_role = 0, nil, nil
+end
+
+local function bind_minimap()
+    local api = rawget(_G, "MinimapAPI")
+    if type(api) ~= "table" or type(api.GetConfig) ~= "function" or type(api.IsLarge) ~= "function" then
+        minimap = nil
         return
     end
-    local held = mapPressed()
-    if held then
-        if not plus_prev_held then
-            plus_hold_id = plus_hold_id + 1
-            plus_hold_frames = 1
-        else
-            plus_hold_frames = plus_hold_frames + 1
-        end
-    else
-        plus_hold_frames = 0
+    if api == minimap then return end
+    minimap = api
+    clear_hold()
+    if api._bmMapInput == role then return end
+    api._bmMapInput = role
+
+    -- Map input belongs to the local display. Travel uses the host command queue.
+    local get_config, is_large, transparency = api.GetConfig, api.IsLarge, api.GetTransparency
+    function api:GetConfig(key, ...)
+        if key == "MouseTeleport" and role() ~= 0 then return false end
+        return get_config(self, key, ...)
     end
-    plus_prev_held = held
+    function api:IsLarge(...)
+        if role() == 0 then return is_large(self, ...) end
+        return held_frames > 0 or self:GetConfig("DisplayMode") == 3
+    end
+    if type(transparency) == "function" and not api._gtpMapInputInstalled then
+        function api:GetTransparency(...)
+            local value = transparency(self, ...)
+            if held_frames > 0 and role() ~= 0 and self:GetConfig("LargeMapFadeInOnHold") then
+                return value + (1 - value) * math.min(held_frames / 5, 1)
+            end
+            return value
+        end
+    end
+    if Isaac.GetCallbacks then
+        for _, entry in ipairs(Isaac.GetCallbacks(ModCallbacks.MC_INPUT_ACTION)) do
+            if entry.Mod == api and entry.Param == InputHook.IS_ACTION_PRESSED then
+                local original = entry.Function
+                entry.Function = function(mod, entity, hook, action, ...)
+                    if action == ButtonAction.ACTION_MAP and role() ~= 0 then return end
+                    return original(mod, entity, hook, action, ...)
+                end
+            end
+        end
+    end
 end
 
-local function bind_plus()
+local bind_plus
+local function update_map_input()
+    cursor_ready = false
+    if not run_ready or room_pending then return end
+    bind_minimap()
+    bind_plus()
+    local r = role()
+    local ready = map_available()
+    local controller = valid_controller()
+    local interrupted = Game():IsPaused() or (r ~= 2 and controller == nil) or Game():GetNumPlayers() == 0
+    local use_plus = ready and plus and hasGoodTripPlus() and plus ~= failed_plus and type(plus.step) == "function"
+        and type(plus.teleport_to_grid_index) == "function" and minimap._gtpMapInputInstalled
+        and (r == 0 or plus._bmMapPatched == true) or false
+    if use_plus ~= plus_ready or ready ~= map_ready or last_role ~= r or last_controller ~= controller
+        or last_map ~= minimap or last_plus ~= plus or interrupted then
+        reset_selection = true
+        hold_id = hold_id + 1
+        clear_hold()
+    end
+    last_role, last_controller, last_map, last_plus = r, controller, minimap, plus
+    map_ready, plus_ready = ready, use_plus
+    local mode = use_plus and "GoodTripPlus" or (ready and "MiniMAPI + built-in" or "built-in")
+    if mode ~= last_mode then
+        last_mode = mode
+        if Isaac.DebugString then Isaac.DebugString("[BM map] " .. mode) end
+    end
+    if not ready or r == 0 or interrupted then return end
+    local tick = Game():GetFrameCount()
+    if hold_role ~= r or (hold_start and tick < hold_start) then clear_hold() end
+    local down = mapPressed()
+    if not down and use_plus and controller and plus_key_pressed and plus.get_map_key_binding
+        and (plus:get_map_key_binding("MapKeyboardKey") or plus:get_map_key_binding("MapControllerKey")) then
+        down = plus_key_pressed(plus)
+    end
+    if down then
+        if not hold_start then
+            hold_id, hold_start, hold_role = hold_id + 1, tick, r
+        end
+        held_frames = tick - hold_start + 1
+    elseif hold_start then
+        local duration = math.max(held_frames, tick - hold_start)
+        clear_hold()
+        local limit = minimap:GetConfig("DisplayMode") == 3 and 9 or 8
+        if duration <= limit and type(minimap.NextMapDisplayMode) == "function" then
+            minimap:NextMapDisplayMode()
+        end
+    end
+end
+
+bind_plus = function()
     local mod = rawget(_G, "gt")
-    if not hasGoodTripPlus() or type(mod) ~= "table" or mod.Name ~= "GoodTripPlus" then
+    if type(mod) ~= "table" or mod.Name ~= "GoodTripPlus" then
         plus = nil
         return
     end
-    if plus == mod then return end
     plus = mod
+    if mod._bmMapRole == role then return end
+    mod._bmMapRole = role
 
-    local orig_step = mod.step
+    local function guarded(fn, ...)
+        local ok, value = pcall(fn, ...)
+        if ok then return value end
+        failed_plus, plus_ready, cursor_ready = mod, false, false
+        clear_hold()
+        if Isaac.DebugString then Isaac.DebugString("[BM map] GoodTripPlus fallback " .. tostring(value)) end
+    end
+    local orig_step, orig_cursor = mod.step, mod.render_cursor
     if type(orig_step) == "function" then
         mod.step = function(...)
-            local r = role()
-            if r == 2 then return end
-            if r == 1 and not rawget(_G, "MinimapAPI") then return end
-            return orig_step(...)
+            cursor_ready = false
+            if role() == 2 or not plus_ui_active() then return end
+            cursor_ready = true
+            return guarded(orig_step, ...)
+        end
+    end
+    if type(orig_cursor) == "function" then
+        mod.render_cursor = function(...)
+            if cursor_ready and role() ~= 2 and plus_ui_active() then return guarded(orig_cursor, ...) end
         end
     end
 
     local orig_map_override = mod.map_input_override
     if type(orig_map_override) == "function" then
         mod.map_input_override = function(...)
-            if role() == 0 then return orig_map_override(...) end
+            if role() == 0 and plus_ready then return orig_map_override(...) end
         end
     end
 
     local orig_map_pressed = mod.is_map_key_pressed
+    plus_key_pressed = orig_map_pressed
     if type(orig_map_pressed) == "function" then
         mod.is_map_key_pressed = function(...)
             local r = role()
             if r == 0 then return orig_map_pressed(...) end
-            if r == 1 then return mapPressed() end
-            return false
+            return held_frames > 0
         end
     end
 
@@ -74,15 +186,8 @@ local function bind_plus()
         mod.get_map_hold_state = function(...)
             local r = role()
             if r == 0 then return orig_hold_state(...) end
-            if r == 1 then
-                local game = Game()
-                if not game or game:IsPaused() then
-                    return false, false, 0, nil
-                end
-                local held = mapPressed()
-                return held, true, plus_hold_frames, plus_hold_id
-            end
-            return false, false, 0, nil
+            if not run_ready or room_pending or not map_ready or Game():IsPaused() or Game():GetNumPlayers() == 0 then return false, false, 0, nil end
+            return held_frames > 0, true, held_frames, hold_id
         end
     end
 
@@ -91,14 +196,15 @@ local function bind_plus()
         mod.teleport_to_grid_index = function(self, gid, view)
             local r = role()
             if r == 0 then return orig_teleport(self, gid, view) end
-            if r ~= 1 then return false end
+            if r ~= 1 or not plus_ui_active() then return false end
             local game = Game()
             local lvl = game and game:GetLevel()
-            if not lvl or type(gid) ~= "number" then return false end
+            if not run_ready or room_pending or not lvl or game:IsPaused() or game:GetNumPlayers() == 0
+                or type(gid) ~= "number" or not math.tointeger(gid) or gid < 0 or gid >= 169 then return false end
             local curDesc = lvl:GetCurrentRoomDesc()
             local dstDesc = lvl:GetRoomByIdx(gid, -1)
-            local from = curDesc and curDesc.SafeGridIndex or -1
-            local to = (dstDesc and dstDesc.SafeGridIndex) or gid
+            if not curDesc or not curDesc.Data or not dstDesc or not dstDesc.Data then return false end
+            local from, to = curDesc.SafeGridIndex, dstDesc.SafeGridIndex
             if from >= 0 and from < 169 and to >= 0 and to < 169 and from ~= to then
                 if send(from, to) then
                     return true
@@ -114,7 +220,7 @@ local level = nil
 local stage = 0
 local room = nil
 local crd = nil
-local previous_secret, run_ready, room_pending, level_pending
+local previous_secret, local_trip
 local crid = -1
 
 local sfx = nil
@@ -127,7 +233,7 @@ local trash = nil
 local sprites_loaded = false
 
 local function ensure_sprites()
-    if sprites_loaded then return true end
+    if sprites_loaded ~= false then return sprites_loaded end
     sfx = SFXManager()
     mmp = Sprite()
     mmp:Load("bm_goodtrip/minimap0.anm2", true)
@@ -139,9 +245,16 @@ local function ensure_sprites()
     selectSprite:Load("bm_goodtrip/gt_ui.anm2", true)
     cursor = Sprite()
     cursor:Load("gfx/ui/cursor.anm2", true)
-    cursor:SetFrame("Idle", 0)
     trash = Sprite()
     trash:Load("bm_goodtrip/gt_exit.anm2", true)
+    for _, sprite in ipairs({mmp, mic, gtui, selectSprite, cursor, trash}) do
+        if sprite.IsLoaded and not sprite:IsLoaded() then
+            sprites_loaded = nil
+            if Isaac.DebugString then Isaac.DebugString("[BM map] Sprite load failed") end
+            return false
+        end
+    end
+    cursor:SetFrame("Idle", 0)
     sprites_loaded = true
     return true
 end
@@ -166,7 +279,17 @@ local icon_flag = {
 local icon_flag2 = {"IconLockedRoom", "IconTreasureRoomGreed", "IconBossAmbushRoom", "IconTreasureRoomRed"}
 
 local scpos = Vector(0, 0)
-local grid_room = {}
+-- Fetch current descriptors when a red room or a reroll changes the floor layout.
+local room_indices = {}
+local grid_room = setmetatable({}, {
+    __index = function(_, index)
+        local expected = room_indices[index]
+        if expected and level then
+            local desc = level:GetRoomByIdx(index, -1)
+            if desc and desc.ListIndex == expected and desc.Data then return desc end
+        end
+    end,
+})
 local draw_room_id = {}
 local draw_room_pos = {}
 local draw_room_shape = {}
@@ -209,9 +332,8 @@ end
 local tele_maze = false
 local secret_pre_room_id = {}
 local prep_alarm = false
-local n_room_num = 0
+local n_room_num, mapped_count = 0, 0
 
-local hudoffset = 0
 local keyboardmap = true
 local tele_anime = RoomTransitionAnim.FADE
 local tele_cd0 = 10
@@ -226,7 +348,7 @@ local function refresh_state()
     player = Isaac.GetPlayer(0)
     level = game:GetLevel()
     room = game:GetRoom()
-    if not player or not level or not room then return false end
+    if not player or not player:Exists() or not level or not room then return false end
     crd = level:GetCurrentRoomDesc()
     stage = level:GetStage()
     if not crd or not crd.Data then
@@ -236,11 +358,17 @@ local function refresh_state()
     return true
 end
 
-local function is_map_pressed(current_role)
+local function input_slot(id)
+    if type(Input.GetKeyboardDeviceId) == "function" then return id == -2 and 0 or id + 1 end
+    return id
+end
+
+local function is_map_pressed(current_role, device)
     if current_role == 1 then
+        if map_ready then return held_frames > 0 end
         return mapPressed()
     elseif current_role == 0 and player then
-        return Input.IsActionPressed(ButtonAction.ACTION_MAP, player.ControllerIndex)
+        return Input.IsActionPressed(ButtonAction.ACTION_MAP, device)
     end
     return false
 end
@@ -392,7 +520,7 @@ local function can_execute_teleport(gid)
 end
 
 local function execute_teleport(gid)
-    if not refresh_state() then return end
+    if not refresh_state() or player:IsDead() then return end
     if crd.Data.Type == 7 or (crd.Data.Type == 8 and Game():IsGreedMode()) then
         pre_secret_room()
     elseif crd.Data.Type == 10 then
@@ -408,7 +536,7 @@ local function execute_teleport(gid)
         if not flat and (crd.Data.Type == 10 or (grid_room[gid].Data.Type == 10 and not player:IsFlying())) then
             hurt(1)
         end
-        if not player or not player:Exists() or player:IsDead() then return end
+        if room_pending or not refresh_state() or player:IsDead() or not grid_room[gid] then return end
         level.EnterDoor, level.LeaveDoor = -1, -1
         Game():StartRoomTransition(gid, Direction.NO_DIRECTION, tele_anime, player, -1)
         tele_cd = tele_cd0
@@ -416,6 +544,7 @@ local function execute_teleport(gid)
     end
     if not flat then
         check_curse_room(gid)
+        if room_pending or not refresh_state() or player:IsDead() or not grid_room[gid] then return end
     end
 
     level.EnterDoor = -1
@@ -458,7 +587,7 @@ local function execute_teleport(gid)
         end
     end
 
-    if not refresh_state() then return end
+    if not refresh_state() or player:IsDead() then return end
     Game():StartRoomTransition(gid, Direction.NO_DIRECTION, tele_anime, player, -1)
     tele_cd = tele_cd0
 end
@@ -479,7 +608,7 @@ local function request_teleport(gid, current_role)
         return
     end
     if current_role == 0 then
-        execute_teleport(target)
+        local_trip = {from = from, to = target}
     elseif current_role == 1 then
         if send(from, target) then
             tele_cd = tele_cd0
@@ -488,9 +617,10 @@ local function request_teleport(gid, current_role)
 end
 
 local function get_grid_room()
-    grid_room = {}
+    room_indices = {}
     if not level then return end
     local all_room = level:GetRooms()
+    mapped_count = all_room.Size
     for i = 0, all_room.Size - 1 do
         local des = all_room:Get(i)
         if des then
@@ -501,7 +631,7 @@ local function get_grid_room()
                     if tgid >= 0 and tgid < 169 then
                         local tdes = level:GetRoomByIdx(tgid, -1)
                         if tdes and tdes.ListIndex == des.ListIndex then
-                            grid_room[tgid] = des
+                            room_indices[tgid] = des.ListIndex
                         end
                     end
                 end
@@ -539,19 +669,59 @@ local function get_corner_room(num)
     return corner_room
 end
 
+local function minimap_target(pos)
+    if not minimap:IsLarge() or minimap.Disable or minimap:GetConfig("Disable")
+        or not minimap.GetLevel or not minimap.GetRoomShapePositions
+        or (minimap.IsHUDVisible and not minimap:IsHUDVisible() and not minimap.ForceMapRender) then
+        return -99
+    end
+    local scale = minimap.GlobalScaleX or 1
+    if math.abs(scale) ~= 1 then return -99 end
+    local target = -99
+    for _, cell in ipairs(minimap:GetLevel() or {}) do
+        local origin = cell.RenderOffset
+        if origin and cell.Descriptor and cell.IsVisible and cell:IsVisible() then
+            local x = math.floor(((pos.X - origin.X) * scale - 4) / 17)
+            local y = math.floor((pos.Y - origin.Y - 4) / 15)
+            for _, tile in ipairs(minimap:GetRoomShapePositions(cell.Shape) or {}) do
+                if tile.X == x and tile.Y == y then
+                    local id = cell.Descriptor.SafeGridIndex
+                    local desc = grid_room[id]
+                    if not desc or desc.ListIndex ~= cell.Descriptor.ListIndex then return -99 end
+                    if target ~= -99 and target ~= id then return -99 end
+                    target = id
+                end
+            end
+        end
+    end
+    return target
+end
+
 local function get_pos_grid_index(pos)
+    if map_ready then
+        if role() == 0 and minimap:GetConfig("MouseTeleport") then return -99 end
+        return minimap_target(pos)
+    end
+    local hudoffset = (Options and Options.HUDOffset or 0) * 10
     local rtroom = get_corner_room(2)
     local ltx = scpos.X - (rtroom.X + 1) * 17 - 5 - hudoffset * 2.4
-    local lty = -(rtroom.Y) * 15 + 5 + hudoffset * 1.3
-    if pos.X > ltx and pos.Y > lty and pos.X < ltx + 222 and pos.Y < lty + 196 then
-        return math.floor((pos.X - ltx) / 17) + math.floor((pos.Y - lty) / 15) * 13
+    local lty = -rtroom.Y * 15 + 5 + hudoffset * 1.3
+    local x, y = math.floor((pos.X - ltx) / 17), math.floor((pos.Y - lty) / 15)
+    if x >= 0 and x < 13 and y >= 0 and y < 13 then
+        local id = x + y * 13
+        local desc = grid_room[id]
+        if desc and desc.DisplayFlags > 0 then return id end
     end
     return -99
 end
 
 local function get_pos_grid_index_mmp(pos)
-    if check_pos_en_box(pos, mmp_ltpos + Vector(1, 1), mmp_rbpos + Vector(11, 10)) then
-        return math.floor((pos.X - mmp_pos0.X - 2) / 8) + math.floor((pos.Y - mmp_pos0.Y - 2) / 7) * 13
+    local x = math.floor((pos.X - mmp_pos0.X - 2) / 8)
+    local y = math.floor((pos.Y - mmp_pos0.Y - 2) / 7)
+    if x >= ltroom.X and x <= rbroom.X and y >= ltroom.Y and y <= rbroom.Y then
+        local id = x + y * 13
+        local desc = grid_room[id]
+        if desc and desc.DisplayFlags > 0 then return id end
     end
     return -99
 end
@@ -574,7 +744,7 @@ local function prep_minimap()
     for i = 0, 12 do
         for j = 0, 12 do
             local drd = grid_room[i * 13 + j]
-            if drd and drd.Data and drd.DisplayFlags > 0 then
+            if drd and drd.Data and drd.DisplayFlags > 0 and drd.Data.Shape >= 1 and drd.Data.Shape <= 12 then
                 if drd.Data.Type == 5 and drd.Data.Shape > 3 and stage == 12 then
                     local near_room = {
                         grid_room[i * 13 + j - 13] ~= nil,
@@ -645,7 +815,7 @@ local function draw_minimap_ui()
     gtui:Render(mmp_ltpos, Vector(0, 0), Vector(0, 0))
 end
 
-local function draw_minimap()
+local function draw_minimap(view_only)
     mmp:SetFrame(icon_room[1], 0)
     for i = 1, #draw_room_id do
         local rd = grid_room[draw_room_id[i]]
@@ -704,6 +874,7 @@ local function draw_minimap()
         end
     end
 
+    if view_only then return end
     local checkid = mmp_ctrl and get_pos_grid_index_mmp(mmp_ctrl_pos) or get_pos_grid_index_mmp(mpos)
     if grid_room[checkid] then
         checkid = grid_room[checkid].SafeGridIndex
@@ -725,20 +896,13 @@ local function draw_minimap()
     end
 end
 
+local controllers = {-2, 0, 1, 2, 3}
 local function local_action_value(action)
     local best = 0
-    local checked_primary = false
-    if player and type(player.ControllerIndex) == "number" then
-        local idx = player.ControllerIndex
-        local v = Input.GetActionValue and Input.GetActionValue(action, idx) or (Input.IsActionPressed(action, idx) and 1 or 0)
+    for _, id in ipairs(controllers) do
+        local slot = input_slot(id)
+        local v = Input.GetActionValue and Input.GetActionValue(action, slot) or (Input.IsActionPressed(action, slot) and 1 or 0)
         if v > best then best = v end
-        checked_primary = (idx >= 0 and idx <= 3)
-    end
-    for idx = 0, 3 do
-        if not checked_primary or idx ~= player.ControllerIndex then
-            local v = Input.GetActionValue and Input.GetActionValue(action, idx) or (Input.IsActionPressed(action, idx) and 1 or 0)
-            if v > best then best = v end
-        end
     end
     return best
 end
@@ -777,11 +941,11 @@ end
 
 local function mouse_action(current_role)
     if is_mouse_btn_triggered(0) then
-        local mgid = get_pos_grid_index(mpos)
-        if check_teleble(mgid) and tele_cd < 1 then
-            request_teleport(mgid, current_role)
-        elseif keyboardmap then
-            mgid = get_pos_grid_index_mmp(mpos)
+        local over_panel = keyboardmap and check_pos_en_box(mpos, mmp_ltpos + Vector(-6, -15), mmp_rbpos + Vector(18, 16))
+        if not over_panel then
+            request_teleport(get_pos_grid_index(mpos), current_role)
+        else
+            local mgid = get_pos_grid_index_mmp(mpos)
             if check_teleble(mgid) and tele_cd < 1 then
                 request_teleport(mgid, current_role)
             elseif check_pos_en_box(mpos, mmp_ltpos + Vector(-6, -15), Vector(mmp_rbpos.X + 18, mmp_ltpos.Y - 1)) then
@@ -895,35 +1059,44 @@ end
 local function on_render()
     if not run_ready or room_pending then return end
     ensure_eid_chinese()
-    bind_plus()
     local current_role = role()
-    if plus_ui_active() then
-        update_plus_hold_state(current_role)
+    local controller = valid_controller()
+    if reset_selection then
+        reset_selection = false
+        mmp_ctrl, mouse_magnet, prev_map_held, ui_timer = false, false, false, 0
+    end
+    if plus_ready or (current_role ~= 2 and controller == nil) or Game():IsPaused() then
         mmp_ctrl = false
         mouse_magnet = false
         ui_timer = 0
         prev_map_held = false
         return
     end
-    if plus and current_role == 0 then return end
     if current_role == 2 then
+        mmp_ctrl, mouse_magnet, ui_timer = false, false, 0
+        local held = not map_ready and mapPressed()
+        if held and refresh_state() and (level:GetCurses() & LevelCurse.CURSE_OF_THE_LOST) == 0 then
+            if not ensure_sprites() then return end
+            if not prev_map_held or prep_alarm or level:GetRooms().Size ~= mapped_count then
+                get_grid_room()
+                prep_minimap()
+                prep_alarm = false
+            end
+            draw_minimap(true)
+        end
+        prev_map_held = held
+        return
+    end
+    if not refresh_state() then
         mmp_ctrl = false
         mouse_magnet = false
         ui_timer = 0
         prev_map_held = false
         return
     end
-    local game = Game()
-    if game:IsPaused() or not refresh_state() then
-        mmp_ctrl = false
-        mouse_magnet = false
-        ui_timer = 0
-        prev_map_held = false
-        return
-    end
-    ensure_sprites()
-
-    local held = is_map_pressed(current_role)
+    if not ensure_sprites() then return end
+    local device = input_slot(controller)
+    local held = is_map_pressed(current_role, device)
     local map_triggered = held and not prev_map_held
     prev_map_held = held
 
@@ -932,15 +1105,18 @@ local function on_render()
         prev_mpos = Isaac.WorldToScreen(Input.GetMousePosition(true))
     end
 
-    if map_triggered
-        or Input.IsActionTriggered(ButtonAction.ACTION_ITEM, player.ControllerIndex)
-        or Input.IsActionTriggered(ButtonAction.ACTION_PILLCARD, player.ControllerIndex) then
+    if map_triggered or ((held or mmp_pin == 1) and level:GetRooms().Size ~= mapped_count)
+        or Input.IsActionTriggered(ButtonAction.ACTION_ITEM, device)
+        or Input.IsActionTriggered(ButtonAction.ACTION_PILLCARD, device) then
         get_grid_room()
         if keyboardmap then
             prep_minimap()
         end
     end
 
+    if not held and not Input.IsMouseBtnPressed(0) then
+        mouse_pressed[1], mouse_magnet = false, false
+    end
     if held then
         tab_action(current_role)
     elseif keyboardmap then
@@ -991,9 +1167,13 @@ local function on_render()
 end
 
 local function on_new_room()
+    plus_ready, cursor_ready, map_ready = false, false, false
     mmp_ctrl, mouse_magnet, prev_map_held = false, false, false
-    plus_hold_frames, plus_prev_held, ctrl_mode = 0, false, "keyboard"
-    player, room, level, crd, grid_room = nil, nil, nil, nil, {}
+    clear_hold()
+    hold_id = hold_id + 1
+    ctrl_mode = "keyboard"
+    player, room, level, crd, local_trip = nil, nil, nil, nil, nil
+    room_indices, draw_room_id, draw_room_pos, draw_room_shape = {}, {}, {}, {}
     room_pending = true
     reset()
 end
@@ -1005,8 +1185,10 @@ local function on_new_level()
 end
 
 local function on_game_started()
+    bind_minimap()
     bind_plus()
     run_ready, eid_lang_applied = true, false
+    failed_plus, last_mode, sprites_loaded = nil, nil, false
     tele_cd = 0
     on_new_level()
 end
@@ -1036,14 +1218,20 @@ local function on_update()
         end
         room_pending, level_pending, tele_maze, prep_alarm = false, false, false, true
     end
+    local pending = local_trip
+    local_trip = nil
+    if pending and role() == 0 and refresh_state() and crd.SafeGridIndex == pending.from then
+        get_grid_room()
+        if check_teleble(pending.to) then execute_teleport(pending.to) end
+        return
+    end
     local from, to = take()
     if from and role() ~= 0 and refresh_state() and crd.SafeGridIndex == from then
         get_grid_room()
-        if plus_ui_active() then
-            if to >= 0 and to < 169 and to ~= from then
-                execute_teleport(to)
-            end
-        elseif check_teleble(to) then
+        -- The host has selected the destination. Both peers validate the same live room.
+        local target = grid_room[to]
+        if target and target.SafeGridIndex == to and target.ListIndex ~= crd.ListIndex
+            and (hasGoodTripPlus() or check_teleble(to)) then
             execute_teleport(to)
         end
     end
@@ -1054,6 +1242,7 @@ Isaac.AddCallback(gt, ModCallbacks.MC_PRE_GAME_EXIT, function()
     on_new_level()
 end)
 Isaac.AddPriorityCallback(gt, ModCallbacks.MC_POST_GAME_STARTED, CallbackPriority.LATE, on_game_started)
+Isaac.AddPriorityCallback(gt, ModCallbacks.MC_POST_RENDER, -10000, update_map_input)
 Isaac.AddCallback(gt, ModCallbacks.MC_POST_RENDER, on_render)
 Isaac.AddPriorityCallback(gt, ModCallbacks.MC_POST_UPDATE, CallbackPriority.EARLY, on_update)
 Isaac.AddCallback(gt, ModCallbacks.MC_POST_NEW_ROOM, on_new_room)

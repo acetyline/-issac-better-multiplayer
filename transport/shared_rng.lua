@@ -145,8 +145,8 @@ Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_NEW_ROOM, -1000000, ente
 Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_PRE_GAME_EXIT, -1000000, reset_anchor)
 
 BetterMultiplayerRng = {
-    ClientVersion = "0.5.0",
-    ClientBuild = 500,
+    ClientVersion = "0.5.3",
+    ClientBuild = 503,
     Float = float,
     Online = function() return simulationFrame() ~= nil end,
     IsInRender = function()

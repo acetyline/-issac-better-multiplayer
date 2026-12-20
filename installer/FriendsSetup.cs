@@ -19,7 +19,7 @@ using Microsoft.Win32;
 internal static class Program
 {
     internal const string Title = "Better Multiplayer";
-    internal const string Version = "0.5.0";
+    internal const string Version = "0.5.3";
 
     [STAThread]
     private static void Main(string[] arguments)
@@ -380,7 +380,10 @@ internal sealed class FriendsInstallation
         {
             string name = AssemblyName.GetAssemblyName(path).Name;
             return name == Assembly.GetExecutingAssembly().GetName().Name || name == LegacyAssemblyName ||
-                name == "BetterMultiplayer-0.4.0-Friends-Mods-Setup";
+                name == "BetterMultiplayer-0.4.0-Friends-Mods-Setup" ||
+                name == "BetterMultiplayer-0.5.0-Friends-Mods-Setup" ||
+                name == "BetterMultiplayer-0.5.1-Friends-Mods-Setup" ||
+                name == "BetterMultiplayer-0.5.2-Friends-Mods-Setup";
         }
         catch (BadImageFormatException) { return false; }
     }

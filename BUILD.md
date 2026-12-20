@@ -10,13 +10,20 @@
 
 构建脚本会编译联机 DLL、Mod 同步助手和安装器，并将组件打进安装 EXE。安装 EXE 与好友版 ZIP 都生成在 `dist/Friends-Only/`。编译使用本仓库的源码和上述工具。安装及运行使用玩家本机的 Steam 游戏。
 
-## 通过标签发布
+## 回归测试
 
-将含有[发布工作流](.github/workflows/release-j511.yml)的提交推到启用 Actions 的 GitHub 仓库。在要发布的提交上创建并推送标签。
+在仓库根目录运行设备断连、窗口切换、失步恢复和联机输入测试。
 
 ```powershell
-git tag v0.4.0
-git push origin v0.4.0
+$zig = 'C:\Tools\zig-x86_64-windows-0.15.2\zig.exe'
+& $zig cc -target x86-windows-gnu -std=gnu23 -O2 -Wall -Wextra -Werror tests/stability.c -o "$env:TEMP\bm-stability.exe"
+if ($LASTEXITCODE -eq 0) { & "$env:TEMP\bm-stability.exe" }
 ```
 
-该标签触发 Windows 构建。工作流使用 GitHub 自带的 `GITHUB_TOKEN` 创建预览版 Release，并附上生成的安装 EXE 和对应的构建记录链接。
+在仓库根目录运行 `lua tests/minimap.lua` 可验证地图键、显示模式和快传权限。测试使用 Lua 5.3。
+
+在仓库根目录运行 `lua tests/workshop.lua` 可验证中英文版本提醒和 F8 切换。
+
+## 发布
+
+0.5.3 的安装版和便携版位于 `dist/Friends-Only/`。GitHub Release 使用标签 `v0.5.3`，工坊版将同一份安装程序打包到 `installer.zip`。

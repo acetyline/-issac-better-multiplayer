@@ -1,4 +1,4 @@
-# Better Multiplayer 0.5.0 好友 Mod 预览版
+# Better Multiplayer 0.5.3 好友 Mod 预览版
 
 支持 Windows Steam 版 Repentance+ 1.9.7.19.J511 和 1.9.7.20.J514。房间成员须使用相同的游戏版本和联机客户端。
 
@@ -32,7 +32,7 @@
 
 ## Mod 同步
 
-房主在建房前选好 Mod 和配置。客机需要同步时，会先看到游戏内弹窗，列出待下载的工坊 Mod。选择继续后，Steam 会准备所需 Mod，客机会重启并尝试回到原房。选择取消可留在游戏，离开房间后可重新尝试。两种房间都会对齐启用列表、Mod Config Menu 中文版的设置，以及 Mod 数据目录里的 config.json、settings.json 和 options.json。私人制作的本地 Mod 由各位玩家提前安装。
+房主在建房前选好 Mod 和配置。客机需要同步时，会先看到游戏内弹窗，列出待下载的工坊 Mod。选择继续后，Steam 会准备所需 Mod，客机会重启并尝试回到原房。选择取消可留在游戏，离开房间后可重新尝试。扫描出错或同步超时时，窗口标题会提示原因，处理后重新进房即可。两种房间都会对齐启用列表、Mod Config Menu 中文版的设置，以及 Mod 数据目录里的 config.json、settings.json 和 options.json。私人制作的本地 Mod 由各位玩家提前安装。
 
 TimeMachine [Fixed] 与 Range fix for Bones & Sword 会同步三个存档槽中的配置。Mod Config Menu 中文版会保留各自的对局数据。同步前的本地配置保存在游戏目录的 `BetterMultiplayerBackups` 中。
 
@@ -40,11 +40,13 @@ TimeMachine [Fixed] 与 Range fix for Bones & Sword 会同步三个存档槽中�
 
 ## GoodTrip 与 GoodTripPlus
 
-联机时，房主按住地图键选择已探索的房间，全队同步传送。启用 GoodTripPlus 和 MiniMAPI 时，联机沿用内置快传操作，单人模式沿用 GoodTripPlus 操作。
+房主启用 GoodTripPlus 时，建房会检查 MiniMAPI（1978904635）。出现依赖提示时选择继续，客户端会启用或安装 MiniMAPI。重启后请重新建房。客机按同步提示加入，双方各自保留地图存档。
+
+启用 MiniMAPI 后，每位玩家都可短按地图键切换显示模式，长按展开地图。房主通过内置快传或 GoodTripPlus 选择房间，全队同步传送。单人模式沿用原有地图设置。
 
 ## TimeMachine、共享随机数与内置防失步
 
-联机支持 **TimeMachine** 和 **TimeMachine [Fixed]**。同时启用时优先使用 Fixed。内置防失步功能会处理联机随机数、方向输入、跟班及属性缓存。
+联机支持 **TimeMachine** 和 **TimeMachine [Fixed]**。同时启用时优先使用 Fixed。联机时原版机器和永恒宝箱可加速，其他 Mod 添加的机器按正常速度运行。内置防失步功能会处理联机随机数、方向输入、跟班及属性缓存。
 
 房主按反引号键打开联机控制台。输入 `giveitem c1` 为首位玩家添加道具，输入 `removeitem c1` 移除道具。编号范围为 `c1` 到 `c732`。
 

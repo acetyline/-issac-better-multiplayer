@@ -349,6 +349,7 @@ local function on_post_update()
     local game = Game()
     local num = game:GetNumPlayers()
     for i = 0, num - 1 do
+        if i >= game:GetNumPlayers() then break end
         local p = Isaac.GetPlayer(i)
         if p and p:Exists() and not p:IsDead() then
             inspect_player_state(p)
@@ -473,11 +474,13 @@ local function on_console_update()
     if not id or Game():GetNumPlayers() == 0 then return end
     local item = Isaac.GetItemConfig():GetCollectible(math.abs(id))
     local player = Isaac.GetPlayer(0)
-    if not item or not player or player:IsDead() then return end
+    if not item or not player or not player:Exists() or player:IsDead() then return end
     if id > 0 then
         player:AddCollectible(id, item.MaxCharges, true)
-    else
+    elseif player:HasCollectible(-id, true) then
         player:RemoveCollectible(-id)
+    else
+        return
     end
     guest_banner_text = (id > 0 and "giveitem c" or "removeitem c") .. math.abs(id)
     guest_banner_until = Isaac.GetTime() + 3000
@@ -498,7 +501,7 @@ end
 local function on_console_render()
     local curRole = role()
     if curRole == 0 then
-        console_open = false
+        console_open, guest_banner_text = false, nil
         return
     end
 
