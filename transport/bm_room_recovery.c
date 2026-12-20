@@ -8,6 +8,7 @@
 
 #define UPDATE_CALL BM_GAME_RVA(0x56aa51, 0x56af81)
 #define RESET_POSITIONS BM_GAME_RVA(0x52ba4a, 0x52bf5a)
+#define FLOOR_JOIN_CALL BM_GAME_RVA(0x544e8e, 0x5453ae)
 #define PROCESS_JOINS BM_GAME_RVA(0x520610, 0x520b10)
 #define ROOM_FRAME BM_GAME_RVA(0x41c3e0, 0x41c370)
 #define ROOM_ENEMIES BM_GAME_RVA(0x5a3f0, 0x5a380)
@@ -18,8 +19,8 @@
 #define ROOM_ITEM_COPY BM_GAME_RVA(0x52e300, 0x52e810)
 #define NATIVE_COPY BM_GAME_RVA(0x710dff, 0x7114cf)
 #define ROOM_ITEM_BUFFER BM_GAME_RVA(0x899520, 0x89a620)
-#define PICKUP_ANIM_CALL BM_GAME_RVA(0x3b3c0a, 0x3b3c2b)
-#define PLAY_EXTRA_ANIM BM_GAME_RVA(0x3b499f, 0x3b49c0)
+#define PICKUP_ANIM_CALL BM_GAME_RVA(0x3b3c0b, 0x3b3c2b)
+#define PLAY_EXTRA_ANIM BM_GAME_RVA(0x3b49a0, 0x3b49c0)
 #define ANM2_IS_PLAYING 0x00b790
 
 enum {
@@ -31,10 +32,11 @@ enum {
     UPDATE_GAME = 0x301950,
     GAME_PAUSED = 0x304190, ROOM_CLEAR = 0x27d10,
     GAME_MODE = 8, GAMEPLAY = 2, NET_TRANSITION = 0x4b400,
-    NET_FRAME = 0x4b6b4, NET_MANAGER = 0x4b6a8, PENDING_JOINS = 0x1938,
+    NET_FRAME = 0x4b6b4, NET_MANAGER = 0x4b6a8, NET_ACTIVE = 0x4b6d0,
+    JOIN_BUSY = 0x29, PENDING_JOINS = 0x1938, PLAYERS = 0x1baa8,
     CURRENT_ROOM = 0x18300, CURRENT_ROOM_INDEX = 0x18304, GAME_FRAME = 0x26508,
     AMBUSH_ACTIVE = 0x265f8, ROOM_DESCRIPTOR = 4, ROOM_VISITS = 0x40,
-    ROOM_SCRIPT_TIMER = 0x706c, CLEAR_FRAMES = 2
+    ROOM_SCRIPT_TIMER = 0x706c, CLEAR_FRAMES = 2, MIDRUN_SETTLE_FRAMES = 45
 };
 
 static void (__thiscall *update_native)(void *);
@@ -44,7 +46,7 @@ static bool (__thiscall *room_clear)(void *);
 static int (__thiscall *room_frame)(void *);
 static int (__thiscall *room_enemies)(void *);
 static uint8_t *const *game_object, *const *net_object;
-static bool (*recovery_host)(void);
+static int (*recovery_host_mode)(void);
 static void (*report_checkpoint)(const char *);
 
 static bool room_checkpoint_sending __attribute__((used));
@@ -133,7 +135,8 @@ static struct {
     const uint8_t *descriptor;
     int index;
     uint32_t first_frame, attempted_frame;
-    bool attempted;
+    bool attempted, encoded;
+    int mode;
 } cleared_room;
 
 // The native checkpoint captures the room and the players' current positions.
@@ -148,13 +151,27 @@ static void preserve_checkpoint_positions(void)
                      "2: ret");
 }
 
+static void __thiscall process_floor_joins(uint8_t *manager, bool from_update)
+{
+    // Keep pending joins for the next clear room while the new member synchronizes.
+    if (*(const uint32_t *)(manager + PENDING_JOINS) && (manager[JOIN_BUSY] || !recovery_host_mode()))
+        return;
+    process_joins(manager, from_update);
+}
+
 static void __thiscall update_with_room_recovery(uint8_t *game)
 {
+    static bool processing;
     update_native(game);
+    if (processing)
+        return;
     uint8_t *net = *net_object;
     uint8_t *manager = net ? net + NET_MANAGER : NULL;
-    if (!net || room_checkpoint_sending || game != *game_object || *(const uint32_t *)(net + GAME_MODE) != GAMEPLAY ||
-        net[NET_TRANSITION] || !*(const uint32_t *)(manager + PENDING_JOINS)) {
+    if (!net || !game || game != *game_object || *(const uint32_t *)(net + GAME_MODE) != GAMEPLAY ||
+        !net[NET_ACTIVE] || net[NET_TRANSITION] || manager[JOIN_BUSY] ||
+        *(const uintptr_t *)manager == *(const uintptr_t *)(manager + 4) ||
+        *(const uintptr_t *)(game + PLAYERS) == *(const uintptr_t *)(game + PLAYERS + 4) ||
+        !*(const uint32_t *)(manager + PENDING_JOINS)) {
         cleared_room.descriptor = NULL;
         return;
     }
@@ -170,34 +187,41 @@ static void __thiscall update_with_room_recovery(uint8_t *game)
     }
 
     const uint32_t frame = *(const uint32_t *)(game + GAME_FRAME);
-    if (descriptor != cleared_room.descriptor || index != cleared_room.index || frame < cleared_room.first_frame) {
+    const int mode = recovery_host_mode();
+    if (!mode || descriptor != cleared_room.descriptor || index != cleared_room.index ||
+        mode != cleared_room.mode || frame < cleared_room.first_frame) {
         cleared_room.descriptor = descriptor;
         cleared_room.index = index;
+        cleared_room.mode = mode;
         cleared_room.first_frame = frame;
-        cleared_room.attempted = false;
+        cleared_room.attempted = cleared_room.encoded = false;
         return;
     }
-    const uint32_t input_frame = *(const uint32_t *)(net + NET_FRAME);
-    if (frame - cleared_room.first_frame < CLEAR_FRAMES ||
-        (cleared_room.attempted && frame - cleared_room.attempted_frame < 15) ||
-        !recovery_host())
+    const unsigned settle = mode == 1 ? CLEAR_FRAMES : MIDRUN_SETTLE_FRAMES;
+    if (frame - cleared_room.first_frame < settle || cleared_room.encoded ||
+        (cleared_room.attempted && frame - cleared_room.attempted_frame < 30))
         return;
 
+    const uint32_t input_frame = *(const uint32_t *)(net + NET_FRAME);
     cleared_room.attempted = true;
     cleared_room.attempted_frame = frame;
     room_checkpoint_encoded = false;
-    room_checkpoint_sending = true;
+    processing = room_checkpoint_sending = true;
     process_joins(manager, false);
-    room_checkpoint_sending = false;
+    processing = room_checkpoint_sending = false;
     if (room_checkpoint_encoded) {
-        char line[96];
-        snprintf(line, sizeof(line), "Host room checkpoint encoded: room=%d frame=%u.\r\n", index, input_frame);
+        cleared_room.encoded = true;
+        char line[112];
+        snprintf(line, sizeof(line), "Host %s checkpoint encoded: room=%d frame=%u.\r\n",
+                 mode == 1 ? "recovery" : "mid-run", index, input_frame);
         report_checkpoint(line);
     }
 }
 
-bool bm_room_recovery_install(bool (*host_recovering)(void), void (*report)(const char *))
+bool bm_room_recovery_install(int (*host_mode)(void), void (*report)(const char *))
 {
+    if (!host_mode || !report)
+        return false;
     if (update_native)
         return true;
     uint8_t *image = (uint8_t *)GetModuleHandleW(NULL);
@@ -217,6 +241,8 @@ bool bm_room_recovery_install(bool (*host_recovering)(void), void (*report)(cons
     } patches[] = {
         { UPDATE_CALL, bm_game_j514 ? "\xe8\xca\x69\xd9\xff" : "\xe8\xfa\x6e\xd9\xff",
           5, (uintptr_t)update_with_room_recovery },
+        { FLOOR_JOIN_CALL, bm_game_j514 ? "\xe8\x5d\xb7\xfd\xff" : "\xe8\x7d\xb7\xfd\xff",
+          5, (uintptr_t)process_floor_joins },
         { RESET_POSITIONS, "\x0f\x84\x81\x00\x00\x00", 6, (uintptr_t)preserve_checkpoint_positions }
     };
     const size_t count = sizeof(patches) / sizeof(patches[0]);
@@ -241,7 +267,7 @@ bool bm_room_recovery_install(bool (*host_recovering)(void), void (*report)(cons
         room_enemies = (__typeof__(room_enemies))(image + ROOM_ENEMIES);
         game_object = (uint8_t *const *)(image + GAME_OBJECT);
         net_object = (uint8_t *const *)(image + NET_OBJECT);
-        recovery_host = host_recovering;
+        recovery_host_mode = host_mode;
         report_checkpoint = report;
         for (size_t i = 0; i < count; ++i) {
             uint8_t *site = image + patches[i].rva;

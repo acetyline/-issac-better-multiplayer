@@ -17,7 +17,7 @@ enum {
     EVALUATE_ITEMS = 0x36b7e0, HAS_TRINKET = 0x3798e0,
     NET_FRAME = 0x4b6b4, NET_ACTIVE = 0x4b6d0, NET_SUSPENDED = 0x4b400,
     ENTITY_SEED = 0x3ec, MOVE_SPEED = 0x1568, CACHE_FLAGS = 0x1574, REGULAR_CHARGE = 0x1588,
-    CACHE_SPEED = 0x10, TRINKET_GOAT_HOOF = 37, TRINKET_VIBRANT_BULB = 100, TRINKET_DIM_BULB = 101
+    CACHE_SPEED = 0x10, CACHE_WEAPON = 0x100, TRINKET_GOAT_HOOF = 37, TRINKET_VIBRANT_BULB = 100, TRINKET_DIM_BULB = 101
 };
 
 typedef struct {
@@ -69,6 +69,12 @@ static void refresh_speed(uint8_t *player, uint32_t frame)
     if (known && entry->frame == frame)
         return;
 
+    uint32_t *flags = (uint32_t *)(player + CACHE_FLAGS);
+    if (*flags & CACHE_WEAPON) {
+        // Let the game apply a pending weapon change and its speed flags together.
+        return;
+    }
+
     const int hoof = effective_trinket(player, TRINKET_GOAT_HOOF);
     const int vibrant = effective_trinket(player, TRINKET_VIBRANT_BULB);
     const int dim = effective_trinket(player, TRINKET_DIM_BULB);
@@ -86,7 +92,6 @@ static void refresh_speed(uint8_t *player, uint32_t frame)
     const bool changed = known && (entry->speed.hoof != speed.hoof ||
                                    entry->speed.vibrant != speed.vibrant || entry->speed.dim != speed.dim);
     *entry = (PlayerSpeed){ .player = player, .seed = seed, .frame = frame, .speed = speed };
-    uint32_t *flags = (uint32_t *)(player + CACHE_FLAGS);
     if (!changed && (!(hoof || vibrant || dim) || !(*flags & CACHE_SPEED)))
         return;
 

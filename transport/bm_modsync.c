@@ -14,9 +14,6 @@
 #define START1 BM_GAME_RVA(0x4f4f97, 0x4f5417)
 #define START2 BM_GAME_RVA(0x4f50b4, 0x4f5534)
 #define START_NATIVE BM_GAME_RVA(0x4f8850, 0x4f8cd0)
-#define SEND_INPUT_CALL BM_GAME_RVA(0x50fd28, 0x510218)
-#define SEND_INPUT_NATIVE BM_GAME_RVA(0x510b10, 0x511000)
-
 enum {
     MAX_MANIFEST = BM_MODSYNC_MAX_PACKET - 8, MAX_ITEMS = 256,
     SUBSCRIBED = 1, INSTALLED = 4, NEEDS_UPDATE = 8, DOWNLOADING = 16, PENDING = 32,
@@ -31,10 +28,9 @@ static bool (__cdecl *item_path)(void *, uint64_t, uint64_t *, char *, uint32_t,
 static bool (*ready_callback)(void);
 static BmModSyncSend send_sync;
 static void (__thiscall *native_start)(void *);
-static void (__thiscall *native_send_input)(void *, uint32_t);
 
 static uint64_t room_id, room_owner, local_user, next_poll, deadline, rejoin_room, rejoin_host, rejoin_delay;
-static bool ready, failed, sent_scan, apply_requested, playing;
+static bool ready, failed, sent_scan, apply_requested;
 static char scan_request[64];
 static bool preview_ready, apply_approved;
 static unsigned preview_count, preview_page;
@@ -68,12 +64,6 @@ static void __thiscall start_if_synced(void *menu)
         status(L"Better Multiplayer – 等待房间成员同步 Mod");
 }
 
-static void __thiscall send_gameplay_input(void *device, uint32_t frame)
-{
-    playing = true;
-    native_send_input(device, frame);
-}
-
 static bool call_matches(const uint8_t *image, uint32_t site, uint32_t target)
 {
     int32_t distance;
@@ -95,29 +85,21 @@ static bool install_start_gate(void)
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
     const IMAGE_NT_HEADERS32 *pe = (const IMAGE_NT_HEADERS32 *)(image + dos->e_lfanew);
     if (pe->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
-        pe->OptionalHeader.SizeOfImage < SEND_INPUT_NATIVE + 5 ||
+        pe->OptionalHeader.SizeOfImage < START_NATIVE + 5 ||
         !call_matches(image, START1, START_NATIVE) ||
-        !call_matches(image, START2, START_NATIVE) ||
-        !call_matches(image, SEND_INPUT_CALL, SEND_INPUT_NATIVE))
+        !call_matches(image, START2, START_NATIVE))
         return false;
-    DWORD start_access, input_access, discarded;
+    DWORD start_access, discarded;
     uint8_t *start = image + START1;
-    uint8_t *input = image + SEND_INPUT_CALL;
     const size_t length = START2 - START1 + 5;
     if (!VirtualProtect(start, length, PAGE_EXECUTE_READWRITE, &start_access))
         return false;
-    if (!VirtualProtect(input, 5, PAGE_EXECUTE_READWRITE, &input_access)) {
-        VirtualProtect(start, length, start_access, &discarded);
-        return false;
-    }
     native_start = (void (__thiscall *)(void *))(image + START_NATIVE);
-    native_send_input = (void (__thiscall *)(void *, uint32_t))(image + SEND_INPUT_NATIVE);
+
     redirect_call(start, (uintptr_t)start_if_synced);
     redirect_call(image + START2, (uintptr_t)start_if_synced);
-    redirect_call(input, (uintptr_t)send_gameplay_input);
+
     FlushInstructionCache(GetCurrentProcess(), start, length);
-    FlushInstructionCache(GetCurrentProcess(), input, 5);
-    VirtualProtect(input, 5, input_access, &discarded);
     VirtualProtect(start, length, start_access, &discarded);
     return true;
 }
@@ -174,10 +156,15 @@ void bm_modsync_init(HMODULE steam, bool (*start_ready)(void), BmModSyncSend sen
     item_path = (__typeof__(item_path))(void *)GetProcAddress(steam, "SteamAPI_ISteamUGC_GetItemInstallInfo");
     ugc = get_ugc ? get_ugc() : NULL;
     if (!ugc || !subscribe_item || !item_state || !item_path || !hooks_ready ||
-        !bm_sync_popup_init() || !install_start_gate())
+        !bm_sync_popup_init() || !install_start_gate()) {
+        ugc = NULL;
         write_file(L"error.txt", "setup");
+        return;
+    }
     char reconnect[64] = { 0 };
-    GetEnvironmentVariableA("BETTERMULTIPLAYER_MODSYNC_REJOIN", reconnect, sizeof(reconnect));
+    DWORD route_length = GetEnvironmentVariableA("BETTERMULTIPLAYER_MODSYNC_REJOIN", reconnect, sizeof(reconnect));
+    if (!route_length || route_length >= sizeof(reconnect))
+        return;
     unsigned long long lobby, host;
     if (sscanf(reconnect, "%llu %llu", &lobby, &host) == 2) {
         rejoin_room = lobby;
@@ -198,9 +185,14 @@ static void mark_ready(uint64_t room)
         write_file(L"error.txt", "rng");
         return;
     }
+    if (!bm_mod_scripts_ready()) {
+        failed = true;
+        write_file(L"error.txt", "scripts");
+        return;
+    }
     if (!bm_friends_mark_synced(room)) {
         failed = true;
-        status(L"Better Multiplayer – 请检查在线角色列表");
+        write_file(L"error.txt", "roster");
         return;
     }
     ready = true;
@@ -375,7 +367,10 @@ static void prepare_guest(uint64_t room, uint64_t owner)
         send_sync(owner, &room, sizeof(room));
         return;
     }
-    if (strcmp(local_data, host_data) == 0) {
+    // Compare the canonical profile independently of localized preview labels.
+    const char *local_payload = strrchr(local_data, '\n');
+    const char *host_payload = strrchr(host_data, '\n');
+    if (local_payload && host_payload && strcmp(local_payload, host_payload) == 0) {
         bm_sync_popup_dismiss();
         mark_ready(room);
         return;
@@ -396,9 +391,9 @@ static void prepare_guest(uint64_t room, uint64_t owner)
     bool waiting = false;
     for (size_t i = 0; i < count; ++i) {
         uint64_t id = required[i];
-        if (installed_locally(id))
-            continue;
         uint32_t state = item_state(ugc, id);
+        if (installed_locally(id) && !(state & SUBSCRIBED))
+            continue;
         if (!(state & SUBSCRIBED) && !includes(requested, request_count, id) &&
             request_count < MAX_ITEMS && subscribe_item(ugc, id))
             requested[request_count++] = id;
@@ -442,7 +437,7 @@ void bm_modsync_tick(uint64_t room, uint64_t local, uint64_t owner)
         local_user = local;
         host_data[0] = 0;
         scan_request[0] = 0;
-        ready = failed = sent_scan = apply_requested = playing = false;
+        ready = failed = sent_scan = apply_requested = false;
         preview_ready = apply_approved = false;
         preview_page = preview_count = 0;
         next_poll = 0;
@@ -450,7 +445,7 @@ void bm_modsync_tick(uint64_t room, uint64_t local, uint64_t owner)
         request_count = 0;
         status(NULL);
     }
-    if (!room || !owner || now < next_poll || failed || apply_requested || playing || ready)
+    if (!room || !owner || now < next_poll || failed || apply_requested || ready)
         return;
     next_poll = now + 1000;
     if (bm_sync_popup_choice() == BM_SYNC_POPUP_WAITING)
@@ -470,7 +465,7 @@ void bm_modsync_tick(uint64_t room, uint64_t local, uint64_t owner)
 
 bool bm_modsync_wants_messages(void)
 {
-    return room_id && !playing && !failed && !apply_requested &&
+    return ugc && room_id && !failed && !apply_requested &&
            (local_user == room_owner || (!ready && !host_data[0]));
 }
 

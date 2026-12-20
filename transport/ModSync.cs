@@ -20,7 +20,8 @@ namespace BetterMultiplayer
 
     public sealed class ModEntry
     {
-        public string Id, Folder, Version, Name;
+        public string Id, Folder, Version;
+        [ScriptIgnore] public string Name;
         public SortedDictionary<string, string> Settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
     }
 
@@ -28,26 +29,16 @@ namespace BetterMultiplayer
     {
         private const int MaxManifest = 48 * 1024;
         private const int MaxSettings = 64 * 1024;
-        private const int MaxPersistentSlot = 4096;
+        private const int MaxSlotSettings = 4096;
         private const string MenuId = "2494192799";
         private const string MenuKey = "ModConfigSave";
-        private const string PersistentKey = "Persistent";
         private const string GoodTripPlusId = "3813175350";
         private const string DesyncGuardId = "3760197742";
+        private const string TimeMachineId = "2617557401";
         private const string TimeMachineFixedId = "3169946719";
-        private static readonly HashSet<string> PersistentSyncIds = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "2900345009", // !CuerLib
-            "2538556220", // Reverie
-            "3387954355", // Reverie+
-            "3293917014", // ZhenZhenRiShang
-        };
         private static readonly HashSet<string> FullSlotSyncIds = new HashSet<string>(StringComparer.Ordinal)
         {
             TimeMachineFixedId,
-            GoodTripPlusId,
-            "2489006943", // Planetarium Chance [REP+]
-            "3702842339", // Live Planetarium Chance
             "3033566163", // Range fix for Bones & Sword
         };
         private static readonly HashSet<string> KnownClientOnlyIds = new HashSet<string>(StringComparer.Ordinal)
@@ -56,15 +47,6 @@ namespace BetterMultiplayer
             "3568677664", // CN Patch for Rep+
             "3630337418", // RGON CN Patch for Rep+
         };
-        private static readonly HashSet<string> GameplayXmlNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "items.xml", "itempools.xml", "entities2.xml", "players.xml", "challenges.xml",
-            "pocketitems.xml", "curses.xml", "stages.xml", "wisps.xml", "locusts.xml",
-            "babies.xml", "items_metadata.xml", "recipes.xml", "cutscenes.xml", "nightmares.xml",
-        };
-        private static readonly Regex ActiveLuaPattern = new Regex(
-            @"\b(AddCallback|AddPriorityCallback|require|include)\s*\(",
-            RegexOptions.CultureInvariant);
         private static readonly string[] ConfigFiles = { "config.json", "settings.json", "options.json" };
         private static readonly string[] Slots = { "save1.dat", "save2.dat", "save3.dat" };
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -75,7 +57,7 @@ namespace BetterMultiplayer
 
         private static bool IsBlockedMod(string id, string name, string folder)
         {
-            if (id == DesyncGuardId ||
+            if (id == "1630477831" || id == DesyncGuardId ||
                 (!String.IsNullOrEmpty(name) && DesyncGuardName.IsMatch(name)) ||
                 (!String.IsNullOrEmpty(folder) && DesyncGuardName.IsMatch(folder)))
                 return true;
@@ -125,45 +107,47 @@ namespace BetterMultiplayer
 
         private bool IsClientOnlyMod(string path, ModEntry entry)
         {
-            if (KnownClientOnlyIds.Contains(entry.Id) ||
-                userClientOnly.Contains(entry.Id) ||
-                userClientOnly.Contains(entry.Folder) ||
-                userClientOnly.Contains(Path.GetFileName(path)))
+            if (entry.Id == TimeMachineId || FullSlotSyncIds.Contains(entry.Id) ||
+                entry.Id == GoodTripPlusId || entry.Id == MenuId)
+                return false;
+            if (KnownClientOnlyIds.Contains(entry.Id) || userClientOnly.Contains(entry.Id) ||
+                userClientOnly.Contains(entry.Folder) || userClientOnly.Contains(Path.GetFileName(path)))
                 return true;
 
-            // Auto-detect pure cosmetic / audio resource mods:
-            // 1) No active Lua callbacks/includes in main.lua
-            // 2) No .stb room layout files
-            // 3) No gameplay-affecting XMLs (items.xml, entities2.xml, players.xml, etc.)
-            string mainLua = Path.Combine(path, "main.lua");
-            if (File.Exists(mainLua))
+            // Treat only resource packs with a known visual/audio file set as local.
+            var pending = new Stack<string>();
+            pending.Push(path);
+            while (pending.Count > 0)
             {
-                try
+                string dir = pending.Pop();
+                foreach (string child in Directory.EnumerateFileSystemEntries(dir))
                 {
-                    var info = new FileInfo(mainLua);
-                    if (info.Length > 64 * 1024)
-                        return false;
-                    string source = File.ReadAllText(mainLua, Utf8);
-                    if (ActiveLuaPattern.IsMatch(source))
-                        return false;
-                }
-                catch { return false; }
-            }
-
-            try
-            {
-                foreach (string file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
-                {
-                    string name = Path.GetFileName(file);
-                    if (name.EndsWith(".stb", StringComparison.OrdinalIgnoreCase))
-                        return false;
-                    if (name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) && GameplayXmlNames.Contains(name))
-                        return false;
+                    if (!Plain(child)) return false;
+                    if (Directory.Exists(child)) { pending.Push(child); continue; }
+                    string name = Path.GetFileName(child).ToLowerInvariant();
+                    if (dir == path && (name == "metadata.xml" || name == "disable.it")) continue;
+                    switch (Path.GetExtension(name))
+                    {
+                        case ".png": case ".jpg": case ".ogg": case ".wav": case ".fnt":
+                        case ".md": case ".txt": break;
+                        default: return false;
+                    }
                 }
             }
-            catch { return false; }
-
             return true;
+        }
+
+        private static IEnumerable<Installed> EnabledMods(List<Installed> installed, List<string> blocked)
+        {
+            var enabled = installed.Where(item => !item.ClientOnly &&
+                !File.Exists(Path.Combine(item.Path, "disable.it"))).ToList();
+            if (enabled.Any(item => item.Entry.Id == TimeMachineFixedId))
+            {
+                foreach (var old in enabled.Where(item => item.Entry.Id == TimeMachineId))
+                    blocked.Add(Path.GetFileName(old.Path));
+                enabled.RemoveAll(item => item.Entry.Id == TimeMachineId);
+            }
+            return enabled.OrderBy(item => item.Entry.Id, StringComparer.Ordinal);
         }
 
         private static int Main(string[] args)
@@ -242,6 +226,9 @@ namespace BetterMultiplayer
 
             string folder = ((string)xml.Element("directory") ?? actualFolder).Trim().ToLowerInvariant();
             string id = ((string)xml.Element("id") ?? "").Trim();
+            var suffix = Regex.Match(actualFolder, @"_([0-9]{8,20})$");
+            if (!WorkshopId(id) && suffix.Success && WorkshopId(suffix.Groups[1].Value))
+                id = suffix.Groups[1].Value;
             string resolvedId = workshop ?? (WorkshopId(id) ? id : "local:" + folder);
             if (IsBlockedMod(resolvedId, (string)xml.Element("name"), folder))
             {
@@ -266,18 +253,20 @@ namespace BetterMultiplayer
         private static string DisplayName(string value, string folder)
         {
             string name = DisplayWhitespace.Replace(value ?? "", " ").Trim();
+            if (name.Length == 0) name = folder;
             if (name.Length > 100)
             {
                 int end = Char.IsHighSurrogate(name[99]) ? 99 : 100;
                 name = name.Substring(0, end).TrimEnd();
             }
-            return name.Length == 0 ? folder : name;
+            return name;
         }
 
         private void Prepare()
         {
             var blocked = new List<string>();
             var installed = InstalledMods(blocked);
+            EnabledMods(installed, blocked);
             Publish(Path.Combine(session, "blocked-mods.txt"), String.Join("\n", blocked), Utf8);
             PublishInstalled(installed);
         }
@@ -290,12 +279,12 @@ namespace BetterMultiplayer
 
         private void Export(bool enabled)
         {
-            var installed = InstalledMods();
+            var blocked = new List<string>();
+            var installed = InstalledMods(blocked);
             var profile = new ModProfile { Enabled = enabled };
             if (profile.Enabled)
             {
-                foreach (var item in installed.Where(item => !item.ClientOnly && !File.Exists(Path.Combine(item.Path, "disable.it")))
-                                              .OrderBy(item => item.Entry.Id, StringComparer.Ordinal))
+                foreach (var item in EnabledMods(installed, blocked))
                 {
                     var mod = item.Entry;
                     if (profile.Mods.Any(previous => previous.Id == mod.Id || previous.Folder == mod.Folder))
@@ -304,6 +293,7 @@ namespace BetterMultiplayer
                     profile.Mods.Add(mod);
                 }
             }
+            Publish(Path.Combine(session, "blocked-mods.txt"), String.Join("\n", blocked), Utf8);
             PublishInstalled(installed);
             Publish(Path.Combine(session, "local.txt"), Encode(profile), Utf8);
         }
@@ -323,23 +313,11 @@ namespace BetterMultiplayer
                 {
                     var settings = ReadObject(Path.Combine(folder, slot));
                     object value;
-                    if (settings.TryGetValue(MenuKey, out value) && value is IDictionary<string, object>)
+                    if (!settings.TryGetValue(MenuKey, out value)) continue;
+                    if (value is string && ((string)value).Length > 0)
+                        value = json.DeserializeObject((string)value);
+                    if (value is IDictionary<string, object>)
                         mod.Settings[slot] = Canonical(value);
-                }
-                return;
-            }
-            if (PersistentSyncIds.Contains(mod.Id))
-            {
-                foreach (string slot in Slots)
-                {
-                    var settings = TryReadObject(Path.Combine(folder, slot));
-                    object value;
-                    if (settings != null && settings.TryGetValue(PersistentKey, out value) && value is IDictionary<string, object>)
-                    {
-                        string canonical = Canonical(value);
-                        if (Utf8.GetByteCount(canonical) <= MaxPersistentSlot)
-                            mod.Settings[slot] = canonical;
-                    }
                 }
                 return;
             }
@@ -347,15 +325,29 @@ namespace BetterMultiplayer
             {
                 foreach (string slot in Slots)
                 {
-                    var settings = TryReadObject(Path.Combine(folder, slot));
-                    if (settings != null && settings.Count > 0)
-                    {
-                        string canonical = Canonical(settings);
-                        if (Utf8.GetByteCount(canonical) <= MaxPersistentSlot)
-                            mod.Settings[slot] = canonical;
-                    }
+                    var settings = ReadObject(Path.Combine(folder, slot));
+                    if (settings.Count > 0)
+                        mod.Settings[slot] = SlotValue(mod, settings);
                 }
             }
+        }
+
+        private string SlotValue(ModEntry mod, IDictionary<string, object> settings)
+        {
+            string value = Canonical(settings);
+            if (Utf8.GetByteCount(value) > MaxSlotSettings)
+                throw new IOException("请检查存档设置大小「" + mod.Folder + "」。");
+            foreach (string key in new[] { "speedmax", "moddedmax", "speeda", "RangeFactor", "RangeFactorBOC" })
+            {
+                object raw;
+                double number;
+                if (settings.TryGetValue(key, out raw) && (raw is string ||
+                    !Double.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture), NumberStyles.Float,
+                        CultureInfo.InvariantCulture, out number) || Double.IsNaN(number) ||
+                    number < 0 || number > (key == "speeda" ? 1 : key.StartsWith("Range") ? 100 : 10)))
+                    throw new IOException("请检查 Mod 参数「" + mod.Folder + " / " + key + "」。");
+            }
+            return value;
         }
 
         private string Encode(ModProfile profile)
@@ -380,28 +372,38 @@ namespace BetterMultiplayer
 
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string[] labels = lines[2].Split('\t');
+            int label = 0;
             foreach (var mod in profile.Mods)
             {
-                if (mod == null || !SafeFolder(mod.Folder) || IsBlockedMod(mod.Id, mod.Name, mod.Folder) ||
-                    mod.Version == null || mod.Version.Length > 120 || mod.Name != DisplayName(mod.Name, mod.Folder) ||
+                if (mod != null)
+                    mod.Name = WorkshopId(mod.Id) && label < labels.Length ? labels[label++] : mod.Folder;
+                if (mod == null || KnownClientOnlyIds.Contains(mod.Id) || !SafeFolder(mod.Folder) || IsBlockedMod(mod.Id, mod.Name, mod.Folder) ||
+                    mod.Version == null || mod.Version.Length > 120 || (WorkshopId(mod.Id) && mod.Name != DisplayName(mod.Name, mod.Folder)) ||
                     (!WorkshopId(mod.Id) && mod.Id != "local:" + mod.Folder) ||
                     !ids.Add(mod.Id) || !folders.Add(mod.Folder) || mod.Settings == null)
                     throw new IOException("请房主核对启用的 Mod 清单。");
+                mod.Settings = new SortedDictionary<string, string>(mod.Settings, StringComparer.Ordinal);
                 foreach (var file in mod.Settings)
                 {
                     bool menu = mod.Id == MenuId && mod.Folder == "mod_config_menu_cn" && Slots.Contains(file.Key);
-                    bool persistent = PersistentSyncIds.Contains(mod.Id) && Slots.Contains(file.Key);
                     bool fullSlot = FullSlotSyncIds.Contains(mod.Id) && Slots.Contains(file.Key);
-                    if ((!menu && !persistent && !fullSlot && !ConfigFiles.Contains(file.Key)) ||
+                    if ((!menu && !fullSlot && !ConfigFiles.Contains(file.Key)) ||
                         file.Value == null || file.Value.Length > MaxSettings)
                         throw new IOException("请房主核对 Mod 设置「" + mod.Folder + "」。");
                     object parsed = json.DeserializeObject(file.Value);
-                    if ((menu || persistent || fullSlot) && !(parsed is IDictionary<string, object>))
+                    if (fullSlot && parsed is IDictionary<string, object>)
+                        SlotValue(mod, (IDictionary<string, object>)parsed);
+                    if (Canonical(parsed) != file.Value)
+                        throw new IOException("请核对 Mod 配置格式「" + mod.Folder + "」。");
+                    if ((menu || fullSlot) && !(parsed is IDictionary<string, object>))
                         throw new IOException("请房主核对 Mod 存档配置「" + mod.Folder + "」。");
                 }
             }
             var workshop = profile.Mods.Where(mod => WorkshopId(mod.Id)).ToList();
-            if (lines[1] != String.Join(",", workshop.Select(mod => mod.Id)) ||
+            if ((ids.Contains(TimeMachineId) && ids.Contains(TimeMachineFixedId)) ||
+                !profile.Mods.Select(m => m.Id).SequenceEqual(ids.OrderBy(id => id, StringComparer.Ordinal)) ||
+                lines[1] != String.Join(",", workshop.Select(mod => mod.Id)) ||
                 lines[2] != String.Join("\t", workshop.Select(mod => mod.Name)))
                 throw new IOException("请房主刷新 Mod 清单后重新邀请。");
             return profile;
@@ -441,24 +443,13 @@ namespace BetterMultiplayer
         {
             if (!File.Exists(path))
                 return new Dictionary<string, object>(StringComparer.Ordinal);
+            RequirePlain(path);
+            if (new FileInfo(path).Length == 0)
+                return new Dictionary<string, object>(StringComparer.Ordinal);
             var value = ReadJson(path) as IDictionary<string, object>;
             if (value == null)
-                throw new IOException("请核对 Mod Config Menu 存档格式。");
+                throw new IOException("请核对 Mod 存档格式「" + path + "」。");
             return value;
-        }
-
-        private IDictionary<string, object> TryReadObject(string path)
-        {
-            if (!File.Exists(path))
-                return null;
-            try
-            {
-                return ReadJson(path) as IDictionary<string, object>;
-            }
-            catch
-            {
-                return null;
-            }
         }
 
         private string Canonical(object value)
@@ -503,11 +494,19 @@ namespace BetterMultiplayer
 
         private bool Apply()
         {
-            var profile = Decode(File.ReadAllText(Path.Combine(session, "host.txt"), Utf8));
-            var locations = File.ReadAllLines(Path.Combine(session, "items.txt"), Utf8)
-                .Select(line => line.Split(new[] { '\t' }, 2)).ToDictionary(pair => pair[0], pair => pair[1], StringComparer.Ordinal);
+            string hostWire = File.ReadAllText(Path.Combine(session, "host.txt"), Utf8);
+            var profile = Decode(hostWire);
+            var locations = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var line in File.ReadAllLines(Path.Combine(session, "items.txt"), Utf8))
+            {
+                var pair = line.Split(new[] { '\t' }, 2);
+                if (pair.Length != 2 || !WorkshopId(pair[0]) || locations.ContainsKey(pair[0]) ||
+                    !Path.IsPathRooted(pair[1]))
+                    throw new IOException("请核对 Steam 工坊下载目录。");
+                locations.Add(pair[0], pair[1]);
+            }
             var installed = InstalledMods();
-            var chosen = new Dictionary<string, string>(StringComparer.Ordinal);
+            var chosen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var actions = new List<Action>();
             var undo = new Stack<Action>();
             string backup = Path.Combine(Path.GetDirectoryName(mods), "BetterMultiplayerBackups");
@@ -520,6 +519,8 @@ namespace BetterMultiplayer
                 if (matching.Count > 1)
                     throw new IOException("请清理重复的 Mod「" + mod.Folder + "」。");
                 var existing = matching.SingleOrDefault();
+                if (existing != null && existing.ClientOnly)
+                    throw new IOException("请核对本地专用 Mod 清单「" + mod.Folder + "」。");
                 string target = existing == null ? Path.Combine(mods, mod.Folder + "_" + mod.Id) : existing.Path;
                 if (existing == null || existing.Entry.Version != mod.Version || existing.Entry.Folder != mod.Folder)
                 {
@@ -527,7 +528,7 @@ namespace BetterMultiplayer
                     if (!WorkshopId(mod.Id) || !locations.TryGetValue(mod.Id, out source) || !Directory.Exists(source) || !Plain(source))
                         throw new IOException("请与房主对齐本地 Mod 或工坊版本「" + mod.Folder + "」。");
                     var downloaded = ReadMod(source, mod.Id);
-                    if (downloaded == null || downloaded.Entry.Folder != mod.Folder || downloaded.Entry.Version != mod.Version ||
+                    if (downloaded == null || IsClientOnlyMod(source, downloaded.Entry) || downloaded.Entry.Folder != mod.Folder || downloaded.Entry.Version != mod.Version ||
                         existing == null && Directory.Exists(target))
                         throw new IOException("请与房主核对工坊版本「" + mod.Folder + "」。");
                     var staged = Path.Combine(backup, "new-" + mod.Id);
@@ -571,13 +572,20 @@ namespace BetterMultiplayer
                 foreach (var change in actions)
                     change();
                 Export(profile.Enabled);
-                if (File.ReadAllText(Path.Combine(session, "local.txt"), Utf8) != Encode(profile))
-                    throw new IOException("请核对同步后的 Mod 组合。");
+                string localWire = File.ReadAllText(Path.Combine(session, "local.txt"), Utf8);
+                if (localWire.Split('\n')[3] != hostWire.Split('\n')[3])
+                    throw new IOException("请核对同步后的 Mod 组合" + DescribeMismatch(localWire, profile) + "。");
             }
             catch
             {
+                var failures = new List<Exception>();
                 while (undo.Count > 0)
-                    undo.Pop()();
+                {
+                    try { undo.Pop()(); }
+                    catch (Exception rollback) { failures.Add(rollback); }
+                }
+                if (failures.Count > 0)
+                    throw new AggregateException("请检查同步备份「" + backup + "」。", failures);
                 throw;
             }
             return profile.Enabled;
@@ -600,25 +608,12 @@ namespace BetterMultiplayer
                     string path = Path.Combine(folder, slot), value;
                     var record = ReadObject(path);
                     if (mod.Settings.TryGetValue(slot, out value))
-                        record[MenuKey] = json.DeserializeObject(value);
+                        record[MenuKey] = value;
                     else if (!record.Remove(MenuKey))
                         continue;
                     string contents = Canonical(record);
-                    actions.Add(() => ChangeFile(path, contents, Utf8, backup, undo));
-                }
-                return;
-            }
-            if (PersistentSyncIds.Contains(mod.Id))
-            {
-                foreach (string slot in Slots)
-                {
-                    string path = Path.Combine(folder, slot), value;
-                    var record = TryReadObject(path) ?? new Dictionary<string, object>(StringComparer.Ordinal);
-                    if (mod.Settings.TryGetValue(slot, out value))
-                        record[PersistentKey] = json.DeserializeObject(value);
-                    else if (!record.Remove(PersistentKey))
-                        continue;
-                    string contents = Canonical(record);
+                    if (Utf8.GetByteCount(contents) > MaxSettings)
+                        throw new IOException("请检查 Mod Config Menu 存档大小。");
                     actions.Add(() => ChangeFile(path, contents, Utf8, backup, undo));
                 }
                 return;
@@ -629,9 +624,49 @@ namespace BetterMultiplayer
                 {
                     string path = Path.Combine(folder, slot), value;
                     if (mod.Settings.TryGetValue(slot, out value))
+                    {
                         actions.Add(() => ChangeFile(path, value, Utf8, backup, undo));
+                    }
+                    else
+                    {
+                        var localObj = ReadObject(path);
+                        if (localObj.Count > 0)
+                        {
+                            actions.Add(() => ChangeFile(path, null, Utf8, backup, undo));
+                        }
+                    }
                 }
             }
+        }
+
+        private string DescribeMismatch(string localWire, ModProfile expected)
+        {
+            try
+            {
+                var actual = Decode(localWire);
+                if (actual.Enabled != expected.Enabled)
+                    return "（Mod 总开关不一致）";
+                var expMap = expected.Mods.ToDictionary(m => m.Id, StringComparer.Ordinal);
+                var actMap = actual.Mods.ToDictionary(m => m.Id, StringComparer.Ordinal);
+                foreach (var pair in expMap)
+                {
+                    ModEntry other;
+                    if (!actMap.TryGetValue(pair.Key, out other))
+                        return "（缺少 " + pair.Value.Folder + "）";
+                    if (other.Folder != pair.Value.Folder || other.Version != pair.Value.Version)
+                        return "（版本或目录不一致：" + pair.Value.Folder + "）";
+                    if (other.Settings.Count != pair.Value.Settings.Count ||
+                        pair.Value.Settings.Any(kv => !other.Settings.ContainsKey(kv.Key) || other.Settings[kv.Key] != kv.Value))
+                        return "（配置文件不一致：" + pair.Value.Folder + "）";
+                }
+                foreach (var pair in actMap)
+                {
+                    if (!expMap.ContainsKey(pair.Key))
+                        return "（多出未禁用 Mod：" + pair.Value.Folder + "）";
+                }
+            }
+            catch { }
+            return "";
         }
 
         private static void ChangeFile(string path, string value, Encoding encoding, string backup, Stack<Action> undo)

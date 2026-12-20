@@ -9,7 +9,7 @@ local rng_mod = { Name = "Better Multiplayer SharedRNG" }
 local in_render = false
 local anchor_frame = nil
 local anchor_room_seed = nil
-local anchor_stage = nil
+local room_seed, start_seed, stage = 0, 0, 0
 local anchor_state = 0
 local anchor_step = 0
 
@@ -41,14 +41,8 @@ local function next_online_word()
     local frame = simulationFrame()
     if frame == nil then return nil end
 
-    local game = Game()
-    local room = game:GetRoom()
-    local level = game:GetLevel()
-    local roomSeed = room and room:GetSpawnSeed() or 0
-    local stage = level and level:GetStage() or 0
-
-    if frame ~= anchor_frame or roomSeed ~= anchor_room_seed or stage ~= anchor_stage then
-        local startSeed = game:GetSeeds():GetStartSeed()
+    if frame ~= anchor_frame or room_seed ~= anchor_room_seed then
+        local roomSeed, startSeed = room_seed, start_seed
         local state = mix(startSeed, stage)
         state = mix(state, roomSeed)
         state = mix(state, frame)
@@ -56,7 +50,6 @@ local function next_online_word()
         anchor_step = 0
         anchor_frame = frame
         anchor_room_seed = roomSeed
-        anchor_stage = stage
     end
 
     anchor_step = anchor_step + 1
@@ -65,33 +58,22 @@ end
 
 -- Globally determinize math.random, Random(), and RandomVector() during online
 -- lockstep simulation ticks while leaving render callbacks and singleplayer untouched.
-math.random = function(m, n)
+math.random = function(...)
     local word = next_online_word()
-    if word == nil then
-        if n ~= nil then
-            return localRandom(m, n)
-        elseif m ~= nil then
-            return localRandom(m)
-        end
-        return localRandom()
-    end
-
-    if m == nil then
-        return word / 4294967296.0
-    end
-    local low = math.floor(m)
-    if n == nil then
-        if low < 1 then
-            return localRandom(m)
-        end
-        return 1 + (word % low)
-    end
-    local high = math.floor(n)
-    if high < low then
-        return localRandom(m, n)
+    if word == nil then return localRandom(...) end
+    local argc = select("#", ...)
+    if argc == 0 then return word / 4294967296.0 end
+    local m, n = ...
+    local low = argc == 1 and 1 or math.tointeger(m)
+    local high = math.tointeger(argc == 1 and m or n)
+    if argc > 2 or not low or not high or high < low or high - low < 0 or high - low == math.maxinteger then
+        return localRandom(...)
     end
     local span = high - low + 1
-    return low + (word % span)
+    if span > 0x100000000 then
+        word = ((word & 0x7fffffff) << 32) | next_online_word()
+    end
+    return low + word % span
 end
 
 math.randomseed = function(seed)
@@ -123,68 +105,50 @@ if localRandomVector then
     end
 end
 
-local function enter_render()
-    in_render = true
-end
-
-local function leave_render()
-    in_render = false
-end
-
-local room_rng_hooked = false
-local orig_room_get_random_pos = nil
-
-local function install_room_rng_hook()
-    if room_rng_hooked then return end
-    local okRoom, room = pcall(function() return Game():GetRoom() end)
-    if not okRoom or not room then return end
-    local okMt, mt = pcall(getmetatable, room)
-    if not okMt or type(mt) ~= "table" then return end
-    local target = type(mt.__index) == "table" and mt.__index or mt
-    if type(target.GetRandomPosition) ~= "function" then return end
-
-    orig_room_get_random_pos = target.GetRandomPosition
-    target.GetRandomPosition = function(self, margin)
-        local wx = next_online_word()
-        if wx == nil then
-            return orig_room_get_random_pos(self, margin)
-        end
-        local wy = next_online_word() or mix(wx, 0x85ebca6b)
-        local tl = self:GetTopLeftPos()
-        local br = self:GetBottomRightPos()
-        local x = tl.X + (br.X - tl.X) * (wx / 4294967296.0)
-        local y = tl.Y + (br.Y - tl.Y) * (wy / 4294967296.0)
-        return self:GetClampedPosition(Vector(x, y), margin or 0)
+-- The stock dispatcher stops at the first callback result, including shader tables.
+local renders = {}
+for name, id in pairs(ModCallbacks) do
+    if type(name) == "string" and (name:find("RENDER", 1, true) or name == "MC_GET_SHADER_PARAMS") then
+        renders[id] = true
     end
-    room_rng_hooked = true
 end
+local dispatch = _RunCallback
+local function scoped_dispatch(id, ...)
+    if in_render or not renders[id] then return dispatch(id, ...) end
+    in_render = true
+    local ok, result = pcall(dispatch, id, ...)
+    in_render = false
+    if not ok then error(result, 0) end
+    return result
+end
+_RunCallback = scoped_dispatch
+rawset(Isaac, "RunCallbackWithParam", scoped_dispatch)
+rawset(Isaac, "RunCallback", function(id, ...) return scoped_dispatch(id, nil, ...) end)
 
 local function reset_anchor()
-    install_room_rng_hook()
-    in_render = false
-    anchor_frame = nil
-    anchor_room_seed = nil
-    anchor_stage = nil
-    anchor_step = 0
+    anchor_frame, anchor_room_seed, anchor_step = nil, nil, 0
+    room_seed, start_seed, stage = 0, 0, 0
 end
 
-Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_RENDER, -1000000, enter_render)
-Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_RENDER, 1000000, leave_render)
-Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_PLAYER_RENDER, -1000000, enter_render)
-Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_PLAYER_RENDER, 1000000, leave_render)
-Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_EFFECT_RENDER, -1000000, enter_render)
-Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_EFFECT_RENDER, 1000000, leave_render)
-Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_GET_SHADER_PARAMS, -1000000, enter_render)
-Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_GET_SHADER_PARAMS, 1000000, leave_render)
-Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_UPDATE, -1000000, leave_render)
-Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_PLAYER_UPDATE, -1000000, leave_render)
-Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_GAME_STARTED, -1000000, reset_anchor)
-Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_NEW_ROOM, -1000000, reset_anchor)
+local function enter_room()
+    reset_anchor()
+    local game = Game()
+    local room = game:GetRoom()
+    if room then
+        room_seed = room:GetSpawnSeed()
+        start_seed = game:GetSeeds():GetStartSeed()
+        stage = game:GetLevel():GetStage()
+    end
+end
+
+Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_NEW_ROOM, -1000000, enter_room)
+Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_PRE_GAME_EXIT, -1000000, reset_anchor)
 
 BetterMultiplayerRng = {
     ClientVersion = "0.5.0",
     ClientBuild = 500,
     Float = float,
+    Online = function() return simulationFrame() ~= nil end,
     IsInRender = function()
         return in_render
     end,

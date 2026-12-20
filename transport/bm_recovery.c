@@ -22,11 +22,11 @@ static bool (__cdecl *set_presence)(void *, const char *, const char *);
 static const char *(__cdecl *get_presence)(void *, uint64_t, const char *);
 static void (__cdecl *request_presence)(void *, uint64_t);
 static void (__cdecl *send_complete)(void);
-static void (__thiscall *rebuild_lobby)(void *);
+static void (__thiscall *rebuild_lobby)(void *, uint32_t, uint32_t);
 static void (*begin_recovery)(bool rebuilding);
 
 static struct {
-    uint64_t origin, host, started, next_poll, published, replacement, requested;
+    uint64_t origin, host, started, next_poll, published, replacement, requested, retry_at;
     bool rebuilding;
 } recovery;
 
@@ -36,10 +36,11 @@ static void __cdecl on_desync_complete(void)
     send_complete();
 }
 
-static void __thiscall on_desync_rebuild(void *manager)
+static void __thiscall on_desync_rebuild(void *manager, uint32_t first, uint32_t second)
 {
     begin_recovery(true);
-    rebuild_lobby(manager);
+    // Both game builds reserve two stack words and return with ret 8.
+    rebuild_lobby(manager, first, second);
 }
 
 static bool calls_target(const uint8_t *image, uint32_t site, uint32_t target)
@@ -80,7 +81,7 @@ bool bm_recovery_install(void (*begin)(bool rebuilding))
 
     begin_recovery = begin;
     send_complete = (void (__cdecl *)(void))(image + NATIVE_SEND_COMPLETE);
-    rebuild_lobby = (void (__thiscall *)(void *))(image + NATIVE_REBUILD_LOBBY);
+    rebuild_lobby = (__typeof__(rebuild_lobby))(image + NATIVE_REBUILD_LOBBY);
     redirect_call(start, (uintptr_t)on_desync_complete);
     redirect_call(image + DESYNC_REBUILD_CALL, (uintptr_t)on_desync_rebuild);
     redirect_call(image + DESYNC_TIMEOUT_REBUILD_CALL, (uintptr_t)on_desync_rebuild);
@@ -168,7 +169,7 @@ uint64_t bm_recovery_poll(uint64_t local, uint64_t lobby, uint64_t owner, int me
         bm_recovery_reset(friends);
         return 0;
     }
-    if (recovery.requested || (owner && (!recovery.rebuilding || owner != local || members != 1)))
+    if ((recovery.requested && now < recovery.retry_at) || (owner && (!recovery.rebuilding || owner != local || members != 1)))
         return 0;
 
     const char *marker = get_presence(friends, recovery.host, presence_key);
@@ -184,6 +185,7 @@ uint64_t bm_recovery_poll(uint64_t local, uint64_t lobby, uint64_t owner, int me
         return 0;
 
     recovery.requested = destination;
+    recovery.retry_at = now + 15000;
     *host = recovery.host;
     return destination;
 }

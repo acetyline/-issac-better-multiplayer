@@ -22,7 +22,7 @@ static const char public_key[] = "bettermultiplayer_j511_public";
 static const char member_key[] = "bettermultiplayer_j511_transport";
 static const char sync_member[] = "bm_j511_mod_ready";
 static const char j511_protocol[] = "friends-v1", j514_protocol[] = "friends-v2";
-static const char j511_sync_protocol[] = "friends-v9", j514_sync_protocol[] = "friends-va";
+static const char j511_sync_protocol[] = "friends-vd", j514_sync_protocol[] = "friends-ve";
 static const char roster_prefix[] = "bm_j511_roster_";
 static char roster_parts[ROSTER_PARTS][ROSTER_PART_SIZE];
 static char ready_value[8];
@@ -189,11 +189,8 @@ static uint64_t __thiscall create_lobby(Matchmaking *self, int type, int limit)
             report("Friend lobby create requested an unsupported room type or size.\r\n");
         return 0;
     }
-    if (creating_now(GetTickCount64())) {
-        if (report)
-            report("Clearing previous pending lobby create before starting a new one.\r\n");
-        pending_create = 0;
-    }
+    if (creating_now(GetTickCount64()))
+        return 0;
     cancel_join();
     pending_create = METHOD(uint64_t, 13, (Matchmaking *, int, int))(stock, type, limit);
     pending_public = public_room;
@@ -298,7 +295,6 @@ void bm_friends_set_reporter(void (*reporter)(const char *))
 static void __thiscall leave_lobby(Matchmaking *self, uint64_t lobby)
 {
     (void)self;
-    pending_create = 0;
     bm_forget_friends_lobby(lobby);
     METHOD(void, 15, (Matchmaking *, uint64_t))(stock, lobby);
 }
@@ -416,6 +412,11 @@ bool bm_friends_public_lobby(uint64_t lobby, uint64_t owner)
     return value && strcmp(value, sync_protocol()) == 0;
 }
 
+bool bm_friends_lobby_known(uint64_t lobby)
+{
+    return lobby && lobby == verified_lobby;
+}
+
 bool bm_friends_lobby_enrolled(uint64_t lobby, uint64_t owner)
 {
     return lobby && lobby == verified_lobby && owner && owner == verified_owner;
@@ -435,7 +436,9 @@ uint64_t bm_friends_lobby_owner(uint64_t lobby)
         return 0;
     uint64_t owner = 0;
     get_owner(NULL, &owner, lobby);
-    return owner == verified_owner ? owner : 0;
+    if (owner && owner != verified_owner)
+        bm_forget_friends_lobby(lobby);
+    return verified_owner;
 }
 
 bool bm_friends_recovery_room(uint64_t lobby, uint64_t owner)

@@ -12,8 +12,10 @@ if (!$OutputDirectory) {
 }
 if (!$ZigPath) {
     $localZig = Join-Path ([IO.Path]::GetTempPath()) 'bettermultiplayer-zig-0.15.2/zig-x86_64-windows-0.15.2/zig.exe'
+    $installedZig = Join-Path $env:LOCALAPPDATA 'bettermultiplayer-zig-0.15.2/zig-x86_64-windows-0.15.2/zig.exe'
     $zig = Get-Command zig -ErrorAction SilentlyContinue
     if ($zig) { $ZigPath = $zig.Source }
+    elseif (Test-Path -LiteralPath $installedZig -PathType Leaf) { $ZigPath = $installedZig }
     elseif (Test-Path -LiteralPath $localZig -PathType Leaf) { $ZigPath = $localZig }
     else { throw '请用 ZigPath 指定 Zig 0.15.2。' }
 }
@@ -57,7 +59,7 @@ $archiveName = if ($FriendsOnly) {
 }
 $archive = Join-Path (Split-Path -Parent $output) $archiveName
 $temporary = "$archive.$([guid]::NewGuid().ToString('N'))"
-Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 try {
     $zip = [IO.Compression.ZipFile]::Open($temporary, [IO.Compression.ZipArchiveMode]::Create)
     try {

@@ -28,8 +28,7 @@ enum {
     BM_DATA_CHANNEL = 54808,
     BM_OPEN_CHANNEL = 54809,
     BM_MODSYNC_CHANNEL = 54810,
-    BM_CONSOLE_CHANNEL = 54811,
-    BM_CONSOLE_MAGIC = 0x434D4242,
+    STEAM_FRIEND = 3,
     BM_MAX_PEERS = 3,
     BM_MAX_UNRELIABLE = 1200,
     BM_MAX_MESSAGE = 512 * 1024,
@@ -176,6 +175,7 @@ struct LegacyInterface { const LegacyVTable *methods; };
 static void *network, *utils, *friends, *matchmaking;
 static void (__cdecl *set_identity)(SteamIdentity *, uint64_t);
 static uint64_t (__cdecl *get_identity)(const SteamIdentity *);
+static int (__cdecl *get_friend_relationship)(void *, uint64_t);
 static int (__cdecl *get_member_count)(void *, uint64_t);
 static uint64_t (__cdecl *get_member)(void *, uint64_t, int);
 static int (__cdecl *send_message)(void *, const SteamIdentity *, const void *, uint32_t, int, int);
@@ -264,7 +264,8 @@ static void refresh_room(ULONGLONG now)
     if (friends_room_only) {
         room.owner = bm_friends_lobby_owner(active_lobby);
         room.public_room = bm_friends_public_lobby(active_lobby, room.owner);
-        room.owner_allowed = room.owner && room.owner != local_user;
+        room.owner_allowed = room.owner && room.owner != local_user &&
+                             (room.public_room || get_friend_relationship(friends, room.owner) == STEAM_FRIEND);
     }
 
     const int count = get_member_count(matchmaking, active_lobby);
@@ -278,7 +279,9 @@ static void refresh_room(ULONGLONG now)
         if (member == local_user) {
             room.has_local = true;
         } else if (member && marked &&
-                   (!friends_room_only || bm_friends_member_marked(active_lobby, member))) {
+                   (!friends_room_only || (bm_friends_member_marked(active_lobby, member) &&
+                    (room.public_room || (room.owner == local_user ?
+                     get_friend_relationship(friends, member) == STEAM_FRIEND : room.owner_allowed))))) {
             room.allowed |= 1u << i;
         }
     }
@@ -312,6 +315,7 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
     (void)reserved;
     // Install before the game loads its base Lua scripts, even with an empty mod list.
     if (reason == DLL_PROCESS_ATTACH) {
+        InitializeCriticalSection(&queue_lock);
         const uint8_t *image = (const uint8_t *)GetModuleHandleW(NULL);
         const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
         const IMAGE_NT_HEADERS32 *pe = (const IMAGE_NT_HEADERS32 *)(image + dos->e_lfanew);
@@ -334,60 +338,6 @@ static void send_modsync(uint64_t peer, const void *data, uint32_t size)
         SteamIdentity identity;
         fill_identity(&identity, peer);
         send_message(network, &identity, data, size, STEAM_SEND_RELIABLE | STEAM_REOPEN, BM_MODSYNC_CHANNEL);
-    }
-}
-
-static bool broadcast_console(uint32_t exec_frame, const char *cmd, uint32_t length)
-{
-    if (!is_ready() || !cmd || !length || length > 255)
-        return false;
-    uint8_t packet[8 + 256];
-    const uint32_t magic = BM_CONSOLE_MAGIC;
-    memcpy(packet, &magic, 4);
-    memcpy(packet + 4, &exec_frame, 4);
-    memcpy(packet + 8, cmd, length);
-    const uint32_t packet_size = 8 + length;
-
-    EnterCriticalSection(&queue_lock);
-    const ULONGLONG now = GetTickCount64();
-    refresh_room(now);
-    const bool is_host = room.has_local && local_user && room.owner == local_user;
-    uint64_t targets[BM_MAX_PEERS + 1];
-    unsigned target_count = 0;
-    if (is_host) {
-        for (unsigned i = 0; i < room.count; ++i) {
-            if (room.members[i] && room.members[i] != local_user)
-                targets[target_count++] = room.members[i];
-        }
-    }
-    LeaveCriticalSection(&queue_lock);
-    if (!is_host)
-        return false;
-    for (unsigned i = 0; i < target_count; ++i) {
-        SteamIdentity identity;
-        fill_identity(&identity, targets[i]);
-        send_message(network, &identity, packet, packet_size,
-                     STEAM_SEND_RELIABLE | STEAM_SEND_NO_NAGLE | STEAM_REOPEN, BM_CONSOLE_CHANNEL);
-    }
-    return true;
-}
-
-static void receive_console(void)
-{
-    SteamMessage *messages[BM_RECEIVE_BATCH];
-    const int count = receive_messages(network, BM_CONSOLE_CHANNEL, messages, BM_RECEIVE_BATCH);
-    for (int i = 0; i < count; ++i) {
-        SteamMessage *message = messages[i];
-        uint64_t peer = get_identity(&message->peer);
-        if (message->size > 8 && message->size <= 8 + 255 && peer == room.owner && peer != local_user) {
-            const uint8_t *bytes = (const uint8_t *)message->data;
-            uint32_t magic = 0, exec_frame = 0;
-            memcpy(&magic, bytes, 4);
-            memcpy(&exec_frame, bytes + 4, 4);
-            if (magic == BM_CONSOLE_MAGIC)
-                bm_goodtrip_receive_console(exec_frame, (const char *)(bytes + 8), (uint32_t)(message->size - 8));
-        }
-        release_message(message);
     }
 }
 
@@ -416,23 +366,30 @@ static void capture_recovery(bool rebuilding)
     }
 }
 
-static bool room_recovery_host(void)
+static bool lobby_mods_ready(void);
+
+static int room_recovery_host(void)
 {
+    if (!is_ready())
+        return 0;
     EnterCriticalSection(&queue_lock);
     const ULONGLONG now = GetTickCount64();
     refresh_room(now);
-    const bool allowed = room.has_local && active_lobby && local_user && room.owner == local_user;
+    int mode = 0;
+    if (room.count > 1 && room.owner == local_user && lobby_mods_ready()) {
+        mode = bm_recovery_room_host(active_lobby, room.owner, local_user, now) ? 1 : 2;
+    }
     LeaveCriticalSection(&queue_lock);
-    return allowed;
+    return mode;
 }
 
 static bool lobby_mods_ready(void)
 {
-    if (!is_ready() || !bm_modsync_local_ready())
+    if (!is_ready())
         return false;
     EnterCriticalSection(&queue_lock);
     refresh_room(GetTickCount64());
-    bool ready = room.has_local && bm_friends_lobby_enrolled(active_lobby, room.owner);
+    bool ready = bm_modsync_local_ready() && room.has_local && bm_friends_lobby_enrolled(active_lobby, room.owner);
     for (unsigned i = 0; ready && i < room.count; ++i) {
         const uint64_t member = room.members[i];
         if (member != local_user)
@@ -445,24 +402,27 @@ static bool lobby_mods_ready(void)
 static void recover_lobby(void)
 {
     Callback *callback = game_lobby_join;
-    if (!is_ready() || !callback)
+    if (!is_ready())
         return;
 
     EnterCriticalSection(&queue_lock);
     GameLobbyJoinRequested request = { 0 };
     const uint64_t now = GetTickCount64();
-    if (callback->methods->size(callback) == sizeof(GameLobbyJoinRequested)) {
+    {
         refresh_room(now);
         const uint64_t owner = bm_friends_lobby_enrolled(active_lobby, room.owner) ? room.owner : 0;
-        if (active_lobby && friends_room_only && !owner)
+        if (active_lobby && friends_room_only && !owner && !bm_friends_lobby_known(active_lobby))
             change_lobby(0);
         if (owner && (owner == local_user || room.owner_allowed)) {
             bm_modsync_tick(active_lobby, local_user, owner);
             if (bm_modsync_wants_messages())
                 receive_modsync();
-            receive_console();
         } else {
             bm_modsync_tick(0, local_user, 0);
+        }
+        if (!callback || callback->methods->size(callback) != sizeof(GameLobbyJoinRequested)) {
+            LeaveCriticalSection(&queue_lock);
+            return;
         }
         request.lobby = bm_friends_retry_join(&request.friend_id);
         if (!request.lobby)
@@ -474,7 +434,9 @@ static void recover_lobby(void)
     }
     LeaveCriticalSection(&queue_lock);
 
-    if (request.lobby && request.friend_id) {
+    if (request.lobby && request.friend_id &&
+        (get_friend_relationship(friends, request.friend_id) == STEAM_FRIEND ||
+         bm_friends_public_lobby(request.lobby, request.friend_id))) {
         report("Dispatching the verified lobby join.\r\n");
         callback->methods->run(callback, &request);
     }
@@ -515,6 +477,10 @@ static void __cdecl session_request(const SteamIdentity *who)
     if (!is_ready() || !who)
         return;
     EnterCriticalSection(&queue_lock);
+    if (!is_ready()) {
+        LeaveCriticalSection(&queue_lock);
+        return;
+    }
     const uint64_t id = get_identity(who);
     Peer *peer = permitted_peer(id) ? remember_peer(id) : NULL;
     if (peer && accept_session(network, who))
@@ -677,6 +643,7 @@ static BOOL CALLBACK initialize_adapter(PINIT_ONCE once, PVOID parameter, PVOID 
     } while (0)
     BIND(set_identity, "SteamAPI_SteamNetworkingIdentity_SetSteamID64");
     BIND(get_identity, "SteamAPI_SteamNetworkingIdentity_GetSteamID64");
+    BIND(get_friend_relationship, "SteamAPI_ISteamFriends_GetFriendRelationship");
     BIND(get_member_count, "SteamAPI_ISteamMatchmaking_GetNumLobbyMembers");
     BIND(get_member, "SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex");
     BIND(send_message, "SteamAPI_ISteamNetworkingMessages_SendMessageToUser");
@@ -701,15 +668,14 @@ static BOOL CALLBACK initialize_adapter(PINIT_ONCE once, PVOID parameter, PVOID 
     if (!local_user || !on_request(utils, session_request))
         return FALSE;
     friends_room_only = bm_friends_only();
-    InitializeCriticalSection(&queue_lock);
     init_relay(utils);
-    InterlockedExchange(&adapter_ready, 1);
     register_callback(&enter_callback, STEAM_LOBBY_ENTER);
     register_callback(&chat_callback, STEAM_LOBBY_CHAT_UPDATE);
     register_callback(&data_callback, STEAM_LOBBY_DATA_UPDATE);
     register_callback(&persona_callback, STEAM_PERSONA_STATE_CHANGE);
     report("Steam P2P adapter ready.\r\n");
-    report(bm_room_item_copy_install() ? "Room item buffer guard ready.\r\n" :
+    const bool item_guard = bm_room_item_copy_install();
+    report(item_guard ? "Room item buffer guard ready.\r\n" :
                                          "Room item buffer guard setup failed.\r\n");
     report(bm_pickup_anim_install() ? "Modded pickup animation fallback ready.\r\n" :
                                       "Modded pickup animation fallback setup failed.\r\n");
@@ -719,8 +685,6 @@ static BOOL CALLBACK initialize_adapter(PINIT_ONCE once, PVOID parameter, PVOID 
             report("Friend lobby cancel hook unavailable.\r\n");
         const bool sync_enabled = modsync_enabled();
         const bool goodtrip_ready = !sync_enabled || bm_goodtrip_install(goodtrip_room_role, goodtrip_room_owner, report);
-        if (sync_enabled && goodtrip_ready)
-            bm_goodtrip_set_console_sender(broadcast_console);
         const bool characters_ready = !sync_enabled || bm_characters_install();
         const bool speed_ready = !sync_enabled || bm_speed_install(report);
         bm_recovery_initialize(steam);
@@ -733,10 +697,11 @@ static BOOL CALLBACK initialize_adapter(PINIT_ONCE once, PVOID parameter, PVOID 
                                 "Host room checkpoint recovery setup failed.\r\n");
         }
         bm_modsync_init(steam, lobby_mods_ready, send_modsync,
-                        settings_ready && goodtrip_ready && characters_ready && speed_ready && room_ready);
+                        item_guard && settings_ready && goodtrip_ready && characters_ready && speed_ready && room_ready);
         report(recovery_enabled ? "Host checkpoint recovery ready.\r\n" :
                                  "Host checkpoint recovery setup failed.\r\n");
     }
+    InterlockedExchange(&adapter_ready, 1);
     return TRUE;
 }
 
@@ -940,7 +905,6 @@ static bool __thiscall adapter_close(LegacyInterface *self, uint64_t remote)
     const bool data_closed = close_message_channel(network, &identity, BM_DATA_CHANNEL);
     const bool open_closed = close_message_channel(network, &identity, BM_OPEN_CHANNEL);
     close_message_channel(network, &identity, BM_MODSYNC_CHANNEL);
-    close_message_channel(network, &identity, BM_CONSOLE_CHANNEL);
     LeaveCriticalSection(&queue_lock);
     return data_closed || open_closed;
 }
@@ -953,6 +917,8 @@ static void change_lobby(uint64_t lobby)
         for (unsigned i = 0; i < BM_MAX_PEERS; ++i)
             if (peers[i].id)
                 adapter_close(NULL, peers[i].id);
+        if (active_lobby && friends_room_only && recovery_enabled)
+            bm_modsync_tick(0, local_user, 0);
         active_lobby = lobby;
         if (lobby && friends_room_only && modsync_enabled())
             bm_characters_prepare();
@@ -1142,11 +1108,10 @@ void __cdecl SteamAPI_RegisterCallResult(void *callback, uint64_t api_call)
 void __cdecl SteamAPI_UnregisterCallResult(void *callback, uint64_t api_call)
 {
     void (__cdecl *call)(void *, uint64_t) = (void (__cdecl *)(void *, uint64_t))(void *)valve_proc("SteamAPI_UnregisterCallResult");
-    if (bm_friends_creating(api_call)) {
-        if (call && observed_create == api_call)
+    if (callback != &create_callback && observed_create == api_call && bm_friends_creating(api_call)) {
+        if (call)
             call(&create_callback, observed_create);
-        if (observed_create == api_call)
-            observed_create = 0;
+        observed_create = 0;
         bm_friends_create_failed(api_call);
     }
     if (call) call(callback, api_call);
@@ -1156,6 +1121,7 @@ void __cdecl SteamAPI_Shutdown(void)
 {
     void (__cdecl *call)(void) = (void (__cdecl *)(void))(void *)valve_proc("SteamAPI_Shutdown");
     if (is_ready()) {
+        EnterCriticalSection(&queue_lock);
         if (observed_create) {
             SteamAPI_UnregisterCallResult(&create_callback, observed_create);
             observed_create = 0;
@@ -1163,14 +1129,15 @@ void __cdecl SteamAPI_Shutdown(void)
         bm_recovery_reset(friends);
         recovery_enabled = false;
         change_lobby(0);
+        InterlockedExchange(&adapter_ready, 0);
+        game_lobby_join = NULL;
+        legacy_stock = NULL;
+        LeaveCriticalSection(&queue_lock);
         on_request(utils, NULL);
         SteamAPI_UnregisterCallback(&enter_callback);
         SteamAPI_UnregisterCallback(&chat_callback);
         SteamAPI_UnregisterCallback(&data_callback);
         SteamAPI_UnregisterCallback(&persona_callback);
-        InterlockedExchange(&adapter_ready, 0);
-        DeleteCriticalSection(&queue_lock);
-        legacy_stock = NULL;
         InitOnceInitialize(&adapter_once);
     }
     if (call) call();

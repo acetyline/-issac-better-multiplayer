@@ -14,6 +14,7 @@
 #define SCRIPT_CALL BM_GAME_RVA(0x47851b, 0x47867b)
 #define LUA_PCALL_IMPORT BM_GAME_RVA(0x73a43c, 0x73b43c)
 #define LUA_UNREF_IMPORT BM_GAME_RVA(0x73a380, 0x73b380)
+#define LUA_CLOSE_IMPORT BM_GAME_RVA(0x73a3a0, 0x73b3a0)
 #define SCRIPT_PATH BM_GAME_RVA(0x85d350, 0x85e350)
 #define NET_STATE BM_GAME_RVA(0x89a094, 0x89b194)
 #define PROFILE_STEAM_ID BM_GAME_RVA(0x63d410, 0x63daa0)
@@ -23,7 +24,7 @@ enum {
     DEVICE_PROFILE = 0x370, DEVICE_PRESSED = 0x30,
     MAP_ACTION = 13, SPARE_FLAG = 1 << 15, NO_WIRE_BIT = 255, ROLE_HOST = 1,
     NATIVE_CONTROL_BITS = 3, WIRE_START = 64, WIRE_NEXT = 32, WIRE_FRAMES = 3,
-    GRID_COUNT = 13 * 13
+    GRID_COUNT = 13 * 13, ITEM_BASE = GRID_COUNT * GRID_COUNT, ITEM_MAX = 732
 };
 
 typedef struct lua_State Lua;
@@ -38,7 +39,10 @@ static void (__cdecl *lua_push_integer)(Lua *, int64_t);
 static void (__cdecl *lua_push_bool)(Lua *, int);
 static int64_t (__cdecl *lua_integer)(Lua *, int, int *);
 static const char *(__cdecl *lua_string)(Lua *, int, size_t *);
-static const char *(__cdecl *lua_push_lstring)(Lua *, const char *, size_t);
+static int (__cdecl *lua_check_stack)(Lua *, int);
+static int (__cdecl *lua_getglobal)(Lua *, const char *);
+static int (__cdecl *lua_getfield)(Lua *, int, const char *);
+static void (__cdecl *lua_setfield)(Lua *, int, const char *);
 
 static int (__fastcall *native_action_bit)(unsigned);
 static uint64_t (__thiscall *profile_steam_id)(const void *);
@@ -49,7 +53,9 @@ static const uint8_t *script_path;
 static const uint8_t *const *net_state;
 static int (__cdecl *const *stock_pcall)(Lua *, int, int, int, intptr_t, LuaContinuation);
 static void (__cdecl *stock_lua_unref)(Lua *, int, int);
+static void (__cdecl *stock_lua_close)(Lua *);
 static Lua *live_lua_state;
+static bool mod_scripts_failed;
 static bool installed, initialized, rng_initialized, desync_guard_initialized, goodtrip_plus_loaded, timemachine_ready = true;
 
 static const char companion[] = {
@@ -157,48 +163,17 @@ static unsigned arrival;
 static bool arrived, map_held;
 static ULONGLONG map_sample;
 static const void *map_device;
-
-static bool (*console_sender)(uint32_t exec_frame, const char *cmd, uint32_t length);
-
-enum { CONSOLE_QUEUE_CAPACITY = 16, CONSOLE_CMD_MAX = 255 };
-typedef struct {
-    uint32_t exec_frame;
-    uint16_t length;
-    char cmd[CONSOLE_CMD_MAX + 1];
-} ConsoleEntry;
-static ConsoleEntry console_queue[CONSOLE_QUEUE_CAPACITY];
-static unsigned console_head, console_count;
-
-void bm_goodtrip_set_console_sender(bool (*sender)(uint32_t exec_frame, const char *cmd, uint32_t length))
-{
-    console_sender = sender;
-}
-
-static void enqueue_console(uint32_t exec_frame, const char *cmd, uint32_t length)
-{
-    if (!cmd || !length || length > CONSOLE_CMD_MAX || console_count >= CONSOLE_QUEUE_CAPACITY)
-        return;
-    const unsigned slot = (console_head + console_count) % CONSOLE_QUEUE_CAPACITY;
-    console_queue[slot].exec_frame = exec_frame;
-    console_queue[slot].length = (uint16_t)length;
-    memcpy(console_queue[slot].cmd, cmd, length);
-    console_queue[slot].cmd[length] = '\0';
-    ++console_count;
-}
-
-void bm_goodtrip_receive_console(uint32_t exec_frame, const char *cmd, uint32_t length)
-{
-    enqueue_console(exec_frame, cmd, length);
-}
+static SRWLOCK input_lock = SRWLOCK_INIT;
 
 void bm_goodtrip_reset(void)
 {
+    AcquireSRWLockExclusive(&input_lock);
     memset(&transmit, 0, sizeof(transmit));
     memset(&receive, 0, sizeof(receive));
     arrived = map_held = false;
     map_sample = 0;
     map_device = NULL;
-    console_head = console_count = 0;
+    ReleaseSRWLockExclusive(&input_lock);
 }
 
 static void pack_symbol(FrameInput *frame, unsigned symbol)
@@ -219,24 +194,26 @@ static unsigned command_symbol(unsigned command, unsigned position)
 __attribute__((used, noinline))
 static int __cdecl pack_frame(unsigned action, FrameInput *frame, void *device)
 {
-    if (action != MAP_ACTION)
+    if (action != MAP_ACTION || !device || !frame)
         return native_action_bit(action);
     if (friend_room_role() != ROLE_HOST)
         return NO_WIRE_BIT;
     void **methods = *(void ***)device;
     bool (__thiscall *pressed)(void *, unsigned) = methods[DEVICE_PRESSED / sizeof(void *)];
+    const bool held = pressed(device, MAP_ACTION);
     const uint64_t now = GetTickCount64();
+    AcquireSRWLockExclusive(&input_lock);
     if (!map_device || map_device == device || now - map_sample >= 500) {
-        map_held = pressed(device, MAP_ACTION);
+        map_held = held;
         map_device = map_held ? device : NULL;
         map_sample = now;
     }
     if (transmit.device == device && frame->number == transmit.last_frame) {
         pack_symbol(frame, transmit.last_symbol);
-        return NO_WIRE_BIT;
+        goto done;
     }
     if (!transmit.position || (transmit.position > 1 && transmit.device != device))
-        return NO_WIRE_BIT;
+        goto done;
     transmit.device = device;
     unsigned position = transmit.position - 1;
     if (position && frame->number != transmit.last_frame + 1)
@@ -245,6 +222,8 @@ static int __cdecl pack_frame(unsigned action, FrameInput *frame, void *device)
     pack_symbol(frame, transmit.last_symbol);
     transmit.last_frame = frame->number;
     transmit.position = position + 1 == WIRE_FRAMES ? 0 : position + 2;
+done:
+    ReleaseSRWLockExclusive(&input_lock);
     return NO_WIRE_BIT;
 }
 
@@ -272,7 +251,8 @@ static void decode_frame(const FrameInput *frame)
     receive.command = (receive.command << 5) | (symbol & (WIRE_NEXT - 1));
     if (!--receive.remaining && !__builtin_parity(receive.command)) {
         const unsigned command = receive.command >> 1;
-        if (command < GRID_COUNT * GRID_COUNT && command / GRID_COUNT != command % GRID_COUNT) {
+        if ((command < ITEM_BASE && command / GRID_COUNT != command % GRID_COUNT) ||
+            (command >= ITEM_BASE && command < ITEM_BASE + 2 * ITEM_MAX)) {
             arrival = command;
             arrived = true;
         }
@@ -282,11 +262,14 @@ static void decode_frame(const FrameInput *frame)
 __attribute__((used, noinline))
 static int __cdecl unpack_frame(unsigned action, const uint8_t *device, const FrameInput *frame)
 {
-    if (action != MAP_ACTION)
+    if (action != MAP_ACTION || !device || !frame)
         return native_action_bit(action);
     const uint64_t owner = friend_room_owner();
-    if (owner && frame && profile_steam_id(device + DEVICE_PROFILE) == owner)
+    if (owner && profile_steam_id(device + DEVICE_PROFILE) == owner) {
+        AcquireSRWLockExclusive(&input_lock);
         decode_frame(frame);
+        ReleaseSRWLockExclusive(&input_lock);
+    }
     return NO_WIRE_BIT;
 }
 
@@ -312,8 +295,37 @@ static int __cdecl room_role_lua(Lua *state)
 
 static int __cdecl input_lua(Lua *state)
 {
-    lua_push_bool(state, map_held);
+    AcquireSRWLockShared(&input_lock);
+    const bool held = map_held;
+    ReleaseSRWLockShared(&input_lock);
+    lua_push_bool(state, held);
     return 1;
+}
+
+static bool submit_command(unsigned command)
+{
+    if (friend_room_role() != ROLE_HOST)
+        return false;
+    AcquireSRWLockExclusive(&input_lock);
+    const bool accepted = !transmit.position && !arrived;
+    if (accepted) {
+        transmit.command = (command << 1) | __builtin_parity(command);
+        transmit.position = 1;
+    }
+    ReleaseSRWLockExclusive(&input_lock);
+    return accepted;
+}
+
+static int take_command(bool item)
+{
+    AcquireSRWLockExclusive(&input_lock);
+    int command = -1;
+    if (arrived && (arrival >= ITEM_BASE) == item) {
+        command = (int)arrival;
+        arrived = false;
+    }
+    ReleaseSRWLockExclusive(&input_lock);
+    return command;
 }
 
 static int __cdecl send_lua(Lua *state)
@@ -321,25 +333,20 @@ static int __cdecl send_lua(Lua *state)
     int have_from, have_to;
     const int64_t from = lua_integer(state, 1, &have_from);
     const int64_t to = lua_integer(state, 2, &have_to);
-    const bool accepted = friend_room_role() == ROLE_HOST && !transmit.position && !arrived &&
-                          have_from && have_to && from >= 0 && from < GRID_COUNT &&
-                          to >= 0 && to < GRID_COUNT && from != to;
-    if (accepted) {
-        const unsigned command = (unsigned)from * GRID_COUNT + (unsigned)to;
-        transmit.command = (command << 1) | __builtin_parity(command);
-        transmit.position = 1;
-    }
+    const bool accepted = have_from && have_to && from >= 0 && from < GRID_COUNT &&
+                          to >= 0 && to < GRID_COUNT && from != to &&
+                          submit_command((unsigned)from * GRID_COUNT + (unsigned)to);
     lua_push_bool(state, accepted);
     return 1;
 }
 
 static int __cdecl take_lua(Lua *state)
 {
-    if (!arrived)
+    const int command = take_command(false);
+    if (command < 0)
         return 0;
-    arrived = false;
-    lua_push_integer(state, arrival / GRID_COUNT);
-    lua_push_integer(state, arrival % GRID_COUNT);
+    lua_push_integer(state, command / GRID_COUNT);
+    lua_push_integer(state, command % GRID_COUNT);
     return 2;
 }
 
@@ -367,53 +374,24 @@ static int __cdecl simulation_frame_lua(Lua *state)
     return 1;
 }
 
-static int __cdecl send_console_lua(Lua *state)
+static int __cdecl send_item_lua(Lua *state)
 {
-    if (friend_room_role() != ROLE_HOST) {
-        lua_push_bool(state, 0);
-        return 1;
-    }
-    const uint8_t *net = *net_state;
-    if (!net || !net[NET_ACTIVE]) {
-        lua_push_bool(state, 0);
-        return 1;
-    }
-    size_t len = 0;
-    const char *cmd = lua_string(state, 1, &len);
-    if (!cmd || !len || len > CONSOLE_CMD_MAX) {
-        lua_push_bool(state, 0);
-        return 1;
-    }
-    int have_delay = 0;
-    int64_t delay = lua_integer(state, 2, &have_delay);
-    if (!have_delay || delay < 6) delay = 15;
-    if (delay > 60) delay = 60;
-    uint32_t cur_frame = 0;
-    memcpy(&cur_frame, net + NET_FRAME, sizeof(cur_frame));
-    const uint32_t exec_frame = cur_frame + (uint32_t)delay;
-    if (console_sender)
-        console_sender(exec_frame, cmd, (uint32_t)len);
-    enqueue_console(exec_frame, cmd, (uint32_t)len);
-    lua_push_integer(state, (int64_t)exec_frame);
+    int valid = 0;
+    const int64_t item = lua_integer(state, 1, &valid);
+    const bool accepted = valid && item && item >= -ITEM_MAX && item <= ITEM_MAX &&
+                          submit_command(ITEM_BASE + (item < 0 ? ITEM_MAX - (int)item : (int)item) - 1);
+    lua_push_bool(state, accepted);
     return 1;
 }
 
-static int __cdecl take_console_lua(Lua *state)
+static int __cdecl take_item_lua(Lua *state)
 {
-    if (!console_count || !lua_push_lstring)
+    const int command = take_command(true);
+    if (command < 0)
         return 0;
-    int have_frame = 0;
-    const int64_t cur_frame = lua_integer(state, 1, &have_frame);
-    if (!have_frame)
-        return 0;
-    const ConsoleEntry *entry = &console_queue[console_head];
-    if ((int64_t)entry->exec_frame > cur_frame)
-        return 0;
-    lua_push_lstring(state, entry->cmd, entry->length);
-    lua_push_integer(state, (int64_t)entry->exec_frame);
-    console_head = (console_head + 1) % CONSOLE_QUEUE_CAPACITY;
-    --console_count;
-    return 2;
+    const int item = command - ITEM_BASE + 1;
+    lua_push_integer(state, item > ITEM_MAX ? ITEM_MAX - item : item);
+    return 1;
 }
 
 static const char *current_script(size_t *size)
@@ -570,9 +548,7 @@ static bool blocked_mod_script(const char *path, size_t length, bool *is_desync_
         if (is_desync_guard) *is_desync_guard = true;
         return true;
     }
-    if (is_goodtrip_plus_folder(folder, folder_length))
-        return false;
-    return goodtrip_name(folder, folder_length) || catalog_blocks(folder, folder_length);
+    return catalog_blocks(folder, folder_length) || goodtrip_name(folder, folder_length);
 }
 
 static void __cdecl safe_lua_unref(Lua *state, int table, int ref)
@@ -580,6 +556,16 @@ static void __cdecl safe_lua_unref(Lua *state, int table, int ref)
     if (!state || state != live_lua_state || ref <= 0 || !stock_lua_unref)
         return;
     stock_lua_unref(state, table, ref);
+}
+
+static void __cdecl close_lua(Lua *state)
+{
+    if (state == live_lua_state) {
+        live_lua_state = NULL;
+        initialized = rng_initialized = desync_guard_initialized = goodtrip_plus_loaded = false;
+        bm_goodtrip_reset();
+    }
+    stock_lua_close(state);
 }
 
 static void install_lua_unref_guard(HMODULE lua)
@@ -591,31 +577,41 @@ static void install_lua_unref_guard(HMODULE lua)
         return;
     uint8_t *image = (uint8_t *)GetModuleHandleW(NULL);
     void **slot = (void **)(image + LUA_UNREF_IMPORT);
-    if (*slot != (void *)native_unref)
+    void **close_slot = (void **)(image + LUA_CLOSE_IMPORT);
+    void *native_close = (void *)GetProcAddress(lua, "lua_close");
+    if (*slot != (void *)native_unref || !native_close || *close_slot != native_close)
         return;
     DWORD previous, discarded;
-    if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &previous))
+    const size_t span = LUA_CLOSE_IMPORT - LUA_UNREF_IMPORT + sizeof(*slot);
+    if (!VirtualProtect(slot, span, PAGE_READWRITE, &previous))
         return;
     stock_lua_unref = native_unref;
+    stock_lua_close = native_close;
+    *close_slot = (void *)close_lua;
     *slot = (void *)safe_lua_unref;
-    VirtualProtect(slot, sizeof(*slot), previous, &discarded);
+    VirtualProtect(slot, span, previous, &discarded);
 }
 
 static bool load_lua_api(void);
 
-static bool replace_timemachine_draw(Lua *state, const char *path, size_t path_length)
+typedef struct {
+    const char *before, *after;
+} ScriptEdit;
+
+static bool prepare_script(Lua *state, const char *path, size_t path_length,
+                           const ScriptEdit *edits, size_t edit_count, bool optional)
 {
-    static const char original[] = "math.floor(tmmc.speed[i]-0.5+math.random())";
-    static const char replacement[] = "math.floor(tmmc.speed[i]-0.5+BetterMultiplayerRng.TimeMachine(slot.InitSeed, pl.InitSeed))";
-    static const char orig_input_lf[] =
-        "if ((Input.IsActionPressed(ButtonAction.ACTION_UP,pl.ControllerIndex) and dy > 0) or (Input.IsActionPressed(ButtonAction.ACTION_DOWN,pl.ControllerIndex) and dy < 0))\n"
-        "            and (not Input.IsActionPressed(ButtonAction.ACTION_RIGHT,pl.ControllerIndex)) and (not Input.IsActionPressed(ButtonAction.ACTION_LEFT,pl.ControllerIndex)) then";
-    static const char orig_input_crlf[] =
-        "if ((Input.IsActionPressed(ButtonAction.ACTION_UP,pl.ControllerIndex) and dy > 0) or (Input.IsActionPressed(ButtonAction.ACTION_DOWN,pl.ControllerIndex) and dy < 0))\r\n"
-        "            and (not Input.IsActionPressed(ButtonAction.ACTION_RIGHT,pl.ControllerIndex)) and (not Input.IsActionPressed(ButtonAction.ACTION_LEFT,pl.ControllerIndex)) then";
-    static const char repl_input[] =
-        "local mv = pl:GetMovementInput() if ((mv.Y < -0.5 and dy > 0) or (mv.Y > 0.5 and dy < 0)) and math.abs(mv.X) < 0.2 then";
-    FILE *file = fopen(path, "rb");
+    if (!path || !path_length || path_length > 32767 || lua_top(state) < 1)
+        return false;
+    WCHAR *wide = malloc((path_length + 1) * sizeof(*wide));
+    if (!wide)
+        return false;
+    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, (int)path_length, wide, (int)path_length);
+    wide[count] = 0;
+    FILE *file = count ? _wfopen(wide, L"rb") : NULL;
+    free(wide);
+    if (!file)
+        file = fopen(path, "rb");
     if (!file)
         return false;
     const bool seeked = fseek(file, 0, SEEK_END) == 0;
@@ -625,34 +621,37 @@ static bool replace_timemachine_draw(Lua *state, const char *path, size_t path_l
         return false;
     }
 
-    char *source = malloc((size_t)size + sizeof(replacement) + sizeof(repl_input));
+    size_t capacity = (size_t)size + 1;
+    for (size_t i = 0; i < edit_count; ++i)
+        capacity += strlen(edits[i].after);
+    char *source = malloc(capacity);
     char *chunk = malloc(path_length + 2);
     bool complete = source && chunk && fread(source, 1, (size_t)size, file) == (size_t)size;
     fclose(file);
     if (complete) {
         size_t cur_size = (size_t)size;
         source[cur_size] = '\0';
-        char *inp = strstr(source, orig_input_crlf);
-        size_t inp_len = sizeof(orig_input_crlf) - 1;
-        if (!inp) {
-            inp = strstr(source, orig_input_lf);
-            inp_len = sizeof(orig_input_lf) - 1;
+        for (size_t i = 0; i < edit_count; ++i) {
+            const char *before = edits[i].before, *after = edits[i].after;
+            const size_t old_length = strlen(before), new_length = strlen(after);
+            char *draw = strstr(source, before);
+            if (!draw && optional) {
+                free(chunk);
+                free(source);
+                return true;
+            }
+            if (!draw || strstr(draw + old_length, before)) {
+                complete = false;
+                break;
+            }
+            memmove(draw + new_length, draw + old_length, cur_size - (size_t)(draw - source) - old_length + 1);
+            memcpy(draw, after, new_length);
+            cur_size = cur_size - old_length + new_length;
         }
-        if (inp) {
-            const size_t repl_len = sizeof(repl_input) - 1;
-            memmove(inp + repl_len, inp + inp_len, (size_t)(source + cur_size - inp) - inp_len + 1);
-            memcpy(inp, repl_input, repl_len);
-            cur_size = cur_size - inp_len + repl_len;
-        }
-        char *draw = strstr(source, original);
-        complete = draw && !strstr(draw + sizeof(original) - 1, original);
         if (complete) {
-            memmove(draw + sizeof(replacement) - 1, draw + sizeof(original) - 1,
-                    (size_t)(source + cur_size - draw) - (sizeof(original) - 1) + 1);
-            memcpy(draw, replacement, sizeof(replacement) - 1);
-            cur_size = cur_size + sizeof(replacement) - sizeof(original);
             chunk[0] = '@';
-            memcpy(chunk + 1, path, path_length + 1);
+            memcpy(chunk + 1, path, path_length);
+            chunk[path_length + 1] = 0;
             const size_t skip_bom = cur_size >= 3 && memcmp(source, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;
             const int top = lua_top(state);
             complete = lua_load(state, source + skip_bom, cur_size - skip_bom, chunk, "t") == 0;
@@ -666,9 +665,114 @@ static bool replace_timemachine_draw(Lua *state, const char *path, size_t path_l
     return complete;
 }
 
+static bool prepare_timemachine(Lua *state, const char *path, size_t length, bool fixed)
+{
+    static const ScriptEdit legacy = {
+        "math.floor(tmmc.speed[i]-0.5+math.random())",
+        "math.floor(tmmc.speed[i]-0.5+BetterMultiplayerRng.TimeMachine(slot.InitSeed, pl.InitSeed))"
+    };
+    static const ScriptEdit shifted = {
+        "if shifted_pads and slot < 16 then",
+        "if shifted_pads and slot < 16 and not BetterMultiplayerRng.Online() then"
+    };
+    return prepare_script(state, path, length, fixed ? &shifted : &legacy, 1, fixed);
+}
+
+static void prepare_goodtrip_plus(Lua *state, const char *main_path, size_t main_length)
+{
+    static const char before[] = "player:SetShootingCooldown(2)";
+    static const char after[] =
+        "if not (BetterMultiplayerRng and BetterMultiplayerRng.Online and BetterMultiplayerRng.Online()) then player:SetShootingCooldown(2) end";
+    if (!main_path || main_length < 8 || !script_ends_with(main_path, main_length, "main.lua") ||
+        !lua_getglobal || !lua_getfield || !lua_setfield || !lua_check_stack(state, 4))
+        return;
+
+    const size_t dir_len = main_length - 8;
+    const char suffix[] = "scripts/gtp.lua";
+    const size_t gtp_len = dir_len + sizeof(suffix) - 1;
+    if (gtp_len > 32767)
+        return;
+
+    char *gtp_path = malloc(gtp_len + 1);
+    if (!gtp_path)
+        return;
+    memcpy(gtp_path, main_path, dir_len);
+    memcpy(gtp_path + dir_len, suffix, sizeof(suffix));
+
+    WCHAR *wide = malloc((gtp_len + 1) * sizeof(*wide));
+    FILE *file = NULL;
+    if (wide) {
+        int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, gtp_path, (int)gtp_len, wide, (int)gtp_len);
+        wide[count] = 0;
+        if (count)
+            file = _wfopen(wide, L"rb");
+        free(wide);
+    }
+    if (!file)
+        file = fopen(gtp_path, "rb");
+    if (!file) {
+        free(gtp_path);
+        return;
+    }
+    const bool seeked = fseek(file, 0, SEEK_END) == 0;
+    const long size = seeked ? ftell(file) : -1;
+    if (size <= 0 || size > 512 * 1024 || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        free(gtp_path);
+        return;
+    }
+
+    char *source = malloc((size_t)size + sizeof(after) + 1);
+    char *chunk = malloc(gtp_len + 2);
+    const bool read_ok = source && chunk && fread(source, 1, (size_t)size, file) == (size_t)size;
+    fclose(file);
+    if (read_ok) {
+        size_t cur_size = (size_t)size;
+        source[cur_size] = '\0';
+        char *hit = strstr(source, before);
+        if (hit && !strstr(hit + sizeof(before) - 1, before)) {
+            const size_t old_len = sizeof(before) - 1;
+            const size_t new_len = sizeof(after) - 1;
+            memmove(hit + new_len, hit + old_len, cur_size - (size_t)(hit - source) - old_len + 1);
+            memcpy(hit, after, new_len);
+            cur_size = cur_size - old_len + new_len;
+            chunk[0] = '@';
+            memcpy(chunk + 1, gtp_path, gtp_len + 1);
+            const size_t skip_bom = cur_size >= 3 && memcmp(source, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;
+            const int top = lua_top(state);
+            if (lua_getglobal(state, "package") == 5 &&
+                lua_getfield(state, -1, "preload") == 5 &&
+                lua_load(state, source + skip_bom, cur_size - skip_bom, chunk, "t") == 0) {
+                lua_setfield(state, -2, "scripts.gtp");
+            }
+            lua_reset_top(state, top);
+        }
+    }
+    free(chunk);
+    free(source);
+    free(gtp_path);
+}
+
+static bool prepare_range_fix(Lua *state, const char *path, size_t length)
+{
+    // Range Fix 1.1 looks up a swing's parent by spawner. Require two live references.
+    static const ScriptEdit edits[] = {
+        { "if (GetPtrHash(ent.SpawnerEntity) == GetPtrHash(knife.SpawnerEntity)) then",
+          "local a,b=ent.SpawnerEntity,knife.SpawnerEntity; "
+          "if a and b and a:Exists() and b:Exists() and GetPtrHash(a)==GetPtrHash(b) then" },
+        { "local scale = targetPosition.X * multiplier + 1;",
+          "local scale = targetPosition.X * multiplier + 1; "
+          "if scale ~= scale or scale <= 0 or scale == math.huge then return end; "
+          "scale = math.min(scale, 8);" }
+    };
+    return prepare_script(state, path, length, edits, ARRAYSIZE(edits), true);
+}
+
 static bool run_companion(Lua *state, const char *name, const char *code, size_t length,
                           const LuaFunction *inputs, unsigned count)
 {
+    if (!lua_check_stack(state, (int)count + 2))
+        return false;
     const int top = lua_top(state);
     int status = lua_load(state, code, length, name, "t");
     if (!status) {
@@ -689,26 +793,38 @@ static int __cdecl run_script(Lua *state, int args, int results, int err, intptr
     size_t length = 0;
     const char *path = current_script(&length);
     const bool startup = script_ends_with(path, length, "resources/scripts/main.lua");
-    if (startup)
+    if (startup) {
         live_lua_state = state;
+        bm_goodtrip_reset();
+    }
     bool skipped_desync_guard = false;
     if (args == 0 && results == -1 && blocked_mod_script(path, length, &skipped_desync_guard) && lua_reset_top) {
         lua_reset_top(state, -2);
         report(skipped_desync_guard
                    ? "Skipped standalone IsaacOnlineDesyncGuard (built-in DesyncGuard active).\r\n"
-                   : "Skipped a legacy GoodTrip mod in the friends edition.\r\n");
+                   : "Skipped a superseded mod from the session catalog.\r\n");
         return 0;
     }
     const char *mod_folder = NULL;
     size_t mod_folder_length = 0;
     const bool is_mod_main = args == 0 && results == -1 && extract_mod_folder(path, length, &mod_folder, &mod_folder_length);
-    const bool timemachine_legacy = is_mod_main && script_ends_with(path, length, "timemachine_2617557401/main.lua");
+    const bool timemachine_legacy = is_mod_main && (script_ends_with(path, length, "timemachine_2617557401/main.lua") ||
+        (mod_folder_length >= 11 && memcmp(mod_folder + mod_folder_length - 11, "_2617557401", 11) == 0));
     const bool timemachine_fixed = is_mod_main && !timemachine_legacy && is_timemachine_fixed_folder(mod_folder, mod_folder_length);
     const bool goodtrip_plus = is_mod_main && is_goodtrip_plus_folder(mod_folder, mod_folder_length);
-    if (timemachine_legacy)
-        timemachine_ready = rng_initialized && replace_timemachine_draw(state, path, length);
-    else if (timemachine_fixed)
-        timemachine_ready = rng_initialized;
+    const bool range_fix = is_mod_main &&
+        (script_ends_with(path, length, "range_fix_for_bones_and_sword/main.lua") ||
+         (mod_folder_length >= 11 && memcmp(mod_folder + mod_folder_length - 11, "_3033566163", 11) == 0));
+    if (range_fix && (!desync_guard_initialized || !lua_check_stack(state, 2) ||
+                      !prepare_range_fix(state, path, length))) {
+        mod_scripts_failed = true;
+        report("Range Fix script preparation failed.\r\n");
+    }
+    if (goodtrip_plus && rng_initialized)
+        prepare_goodtrip_plus(state, path, length);
+    if (timemachine_legacy || timemachine_fixed)
+        timemachine_ready = timemachine_ready && rng_initialized && lua_check_stack(state, 2) &&
+                            prepare_timemachine(state, path, length, timemachine_fixed);
 
     const int result = (*stock_pcall)(state, args, results, err, context, next);
     if (timemachine_legacy) {
@@ -724,9 +840,16 @@ static int __cdecl run_script(Lua *state, int args, int results, int err, intptr
         goodtrip_plus_loaded = true;
         report("GoodTripPlus lockstep bridge active.\r\n");
     }
-    if (!startup)
+    if (!startup) {
+        if (is_mod_main && result != 0) {
+            mod_scripts_failed = true;
+            report("Mod script failed during startup.");
+            report(path);
+        }
         return result;
+    }
     initialized = rng_initialized = desync_guard_initialized = goodtrip_plus_loaded = false;
+    mod_scripts_failed = false;
     timemachine_ready = true;
     if (result || !load_lua_api()) {
         report("Could not initialize the Better Multiplayer Lua support.\r\n");
@@ -736,7 +859,7 @@ static int __cdecl run_script(Lua *state, int args, int results, int err, intptr
     const LuaFunction random_inputs[] = {simulation_frame_lua};
     rng_initialized = run_companion(state, "BetterMultiplayer/SharedRng", shared_rng, sizeof(shared_rng),
                                     random_inputs, ARRAYSIZE(random_inputs));
-    const LuaFunction guard_inputs[] = {room_role_lua, simulation_frame_lua, send_console_lua, take_console_lua};
+    const LuaFunction guard_inputs[] = {room_role_lua, simulation_frame_lua, send_item_lua, take_item_lua};
     desync_guard_initialized = run_companion(state, "BetterMultiplayer/DesyncGuard", desync_guard, sizeof(desync_guard),
                                              guard_inputs, ARRAYSIZE(guard_inputs));
     report(desync_guard_initialized ? "Built-in DesyncGuard ready.\r\n" : "Could not initialize built-in DesyncGuard.\r\n");
@@ -770,7 +893,10 @@ static bool load_lua_api(void)
     BIND(lua_push_bool, "lua_pushboolean");
     BIND(lua_integer, "lua_tointegerx");
     BIND(lua_string, "lua_tolstring");
-    BIND(lua_push_lstring, "lua_pushlstring");
+    BIND(lua_check_stack, "lua_checkstack");
+    BIND(lua_getglobal, "lua_getglobal");
+    BIND(lua_getfield, "lua_getfield");
+    BIND(lua_setfield, "lua_setfield");
     #undef BIND
     install_lua_unref_guard(lua);
     return true;
@@ -831,9 +957,14 @@ bool bm_goodtrip_install(int (*room_role)(void), uint64_t (*room_owner)(void), v
     return installed;
 }
 
+bool bm_mod_scripts_ready(void)
+{
+    return !mod_scripts_failed;
+}
+
 bool bm_goodtrip_ready(void)
 {
-    return initialized;
+    return initialized && desync_guard_initialized;
 }
 
 bool bm_shared_rng_ready(void)

@@ -246,8 +246,11 @@ internal sealed class SetupWindow : Form
             {
                 try
                 {
-                    Process.Start(new ProcessStartInfo(Application.ExecutablePath) { UseShellExecute = true, Verb = "runas" });
-                    Close();
+                    using (var elevated = Process.Start(new ProcessStartInfo(Application.ExecutablePath)
+                        { UseShellExecute = true, Verb = "runas" }))
+                    {
+                        if (elevated != null) { busy = false; Close(); }
+                    }
                 }
                 catch { }
             }
@@ -260,7 +263,7 @@ internal sealed class SetupWindow : Form
         finally
         {
             busy = false;
-            RefreshActions();
+            if (!IsDisposed) RefreshActions();
         }
     }
 
@@ -310,7 +313,7 @@ internal sealed class SetupWindow : Form
         finally
         {
             busy = false;
-            RefreshActions();
+            if (!IsDisposed) RefreshActions();
         }
     }
 }
@@ -376,7 +379,8 @@ internal sealed class FriendsInstallation
         try
         {
             string name = AssemblyName.GetAssemblyName(path).Name;
-            return name == Assembly.GetExecutingAssembly().GetName().Name || name == LegacyAssemblyName;
+            return name == Assembly.GetExecutingAssembly().GetName().Name || name == LegacyAssemblyName ||
+                name == "BetterMultiplayer-0.4.0-Friends-Mods-Setup";
         }
         catch (BadImageFormatException) { return false; }
     }
@@ -446,39 +450,51 @@ internal sealed class FriendsInstallation
                     bool replacingEntry = IsBetterMultiplayerExe(installation.SteamExecutable);
                     if (replacingEntry && !File.Exists(installation.OriginalExecutable))
                         throw new IOException("请检查游戏目录中的 Better Multiplayer 原版程序备份（isaac-ng.bettermultiplayer-original.exe）。");
+                    if (!replacingEntry && ownedProfile == null && File.Exists(installation.OriginalExecutable))
+                        throw new IOException("请先备份已有的原版程序「" + installation.OriginalExecutable + "」。");
                     if (File.Exists(installation.Uninstaller) && !IsBetterMultiplayerExe(installation.Uninstaller))
                         throw new IOException("请检查游戏目录中的 BetterMultiplayer-Uninstall.exe。");
 
+                    string source = replacingEntry ? installation.OriginalExecutable : installation.SteamExecutable;
+                    new FriendsGameImage(source, File.ReadAllBytes(Path.Combine(game, "steam_api.dll")));
                     Directory.CreateDirectory(installation.TransportDirectory);
                     WriteResource(Library, installation.TransportDirectory);
                     WriteResource(ModSync, installation.TransportDirectory);
-                    string source = replacingEntry ? installation.OriginalExecutable : installation.SteamExecutable;
                     new FriendsLauncher(game, source, installation.NativeRoot, installation.TransportDirectory).Prepare(true);
 
                     string executable = Assembly.GetExecutingAssembly().Location;
                     if (!string.Equals(executable, installation.Executable, StringComparison.OrdinalIgnoreCase))
                         Publish(installation.Executable, path => File.Copy(executable, path));
                     bool createdChineseCheckMarker = false;
+                    string previousSettings = File.Exists(Settings(home)) ? File.ReadAllText(Settings(home)) : null;
+                    bool hadUninstaller = File.Exists(installation.Uninstaller);
+                    bool wroteSettings = false;
                     try
                     {
                         createdChineseCheckMarker = installation.CreateChineseCheckMarker();
                         Publish(SteamSettings(game), path => File.WriteAllText(path, profile));
                         Publish(installation.Uninstaller, path => File.Copy(executable, path));
+                        Publish(Settings(home), path => File.WriteAllLines(path, new[] { profile, game }));
+                        wroteSettings = true;
                         Publish(installation.SteamExecutable, path => File.Copy(executable, path),
                             replacingEntry ? null : installation.OriginalExecutable);
                     }
                     catch
                     {
+                        if (wroteSettings)
+                        {
+                            if (previousSettings == null) File.Delete(Settings(home));
+                            else Publish(Settings(home), path => File.WriteAllText(path, previousSettings));
+                        }
                         if (createdChineseCheckMarker)
                             installation.RemoveChineseCheckMarker();
-                        if (ownedProfile == null && !IsBetterMultiplayerExe(installation.SteamExecutable))
+                        if (ownedProfile == null)
                         {
-                            File.Delete(installation.Uninstaller);
+                            if (!hadUninstaller) File.Delete(installation.Uninstaller);
                             File.Delete(SteamSettings(game));
                         }
                         throw;
                     }
-                    Publish(Settings(home), path => File.WriteAllLines(path, new[] { profile, game }));
                     return installation;
                 }
                 finally { launch.ReleaseMutex(); }
@@ -567,6 +583,10 @@ internal sealed class FriendsInstallation
                     var current = TryRead(root);
                     string selected = directory == null ? (current == null ? null : current.GameDirectory) : Path.GetFullPath(directory);
                     string profile = selected == null ? null : SteamProfile(selected);
+                    if (profile == null && current != null && selected != null && current.Matches(selected))
+                        profile = current.profile;
+                    if (profile == null && selected != null && IsBetterMultiplayerExe(Path.Combine(selected, SteamExecutableName)))
+                        throw new IOException("请先在该游戏目录重新安装 Better Multiplayer，恢复安装记录。");
                     if (profile != null)
                     {
                         var installation = new FriendsInstallation(root, profile, selected);
@@ -574,11 +594,20 @@ internal sealed class FriendsInstallation
                         if (File.Exists(installation.OriginalExecutable))
                         {
                             if (activeEntry)
+                            {
+                                new FriendsGameImage(installation.OriginalExecutable,
+                                    File.ReadAllBytes(Path.Combine(selected, "steam_api.dll")));
+                                ClearReadOnly(installation.SteamExecutable);
                                 File.Replace(installation.OriginalExecutable, installation.SteamExecutable, null);
+                            }
                             else if (!File.Exists(installation.SteamExecutable))
                                 File.Move(installation.OriginalExecutable, installation.SteamExecutable);
-                            else
+                            else if (FriendsGameImage.Matches(installation.SteamExecutable,
+                                File.ReadAllBytes(installation.OriginalExecutable)))
                                 File.Delete(installation.OriginalExecutable);
+                            else
+                                File.Move(installation.OriginalExecutable, installation.OriginalExecutable +
+                                    "." + Guid.NewGuid().ToString("N") + ".bak");
                         }
                         else if (activeEntry)
                             throw new FileNotFoundException("请检查游戏目录中的原版程序备份。");
@@ -586,10 +615,6 @@ internal sealed class FriendsInstallation
                             File.Delete(installation.Uninstaller);
                         installation.RemoveChineseCheckMarker();
                         File.Delete(SteamSettings(selected));
-                    }
-                    else if (current != null && selected != null && current.Matches(selected))
-                    {
-                        profile = current.profile;
                     }
 
                     if (profile != null)
@@ -759,10 +784,12 @@ internal sealed class FriendsInstallation
         try
         {
             write(temporary);
-            ClearReadOnly(destination);
-            ClearReadOnly(backup);
             if (replaceExisting && File.Exists(destination))
+            {
+                ClearReadOnly(destination);
+                ClearReadOnly(backup);
                 File.Replace(temporary, destination, backup);
+            }
             else
                 File.Move(temporary, destination);
         }

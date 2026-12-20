@@ -60,9 +60,9 @@ if (!$TransportDll) {
 }
 $game = [IO.Path]::GetFullPath($GameDirectory)
 $stock = if ($OriginalExecutable) { [IO.Path]::GetFullPath($OriginalExecutable) } else { Join-Path $game 'isaac-ng.exe' }
-if (!$OriginalExecutable -and $FriendsOnly -and (Test-Path -LiteralPath (Join-Path $game 'BetterMultiplayer-installation.txt') -PathType Leaf)) {
+if (!$OriginalExecutable -and $FriendsOnly -and [IO.File]::Exists($stock)) {
     $entry = try { [Reflection.AssemblyName]::GetAssemblyName($stock).Name } catch [BadImageFormatException] { $null }
-    if ($entry -in 'BetterMultiplayer-0.4.0-Friends-Mods-Setup', 'BetterMultiplayer-0.3.0-preview-J511-Friends-Mods-Setup') {
+    if ($entry -in 'BetterMultiplayer-0.5.0-Friends-Mods-Setup', 'BetterMultiplayer-0.4.0-Friends-Mods-Setup', 'BetterMultiplayer-0.3.0-preview-J511-Friends-Mods-Setup') {
         $stock = Join-Path $game 'isaac-ng.bettermultiplayer-original.exe'
     }
 }
@@ -203,6 +203,8 @@ function Wait-ModSyncGame {
                 'setup' { $problem = '请用新版好友联机安装程序重新安装 Mod 同步组件。' }
                 'goodtrip' { $problem = '内置快传没有加载。请重新启动游戏，并检查 transport.log。' }
                 'rng' { $problem = '共享随机数初始化失败。若已启用 TimeMachine，请检查它的版本和 transport.log。' }
+                'scripts' { $problem = 'Mod 脚本加载失败。请查看 transport.log 中的脚本路径和游戏日志。' }
+                'roster' { $problem = '请检查联机角色列表和角色 Mod 加载顺序。' }
                 'manifest' { $problem = '请房主检查已启用的 Mod 并重新建房。' }
                 'timeout' { $problem = 'Mod 同步已超时。请在 Steam 的下载页面检查工坊项目后重新加入。' }
             }
@@ -227,11 +229,15 @@ function Wait-ModSyncGame {
                 Write-LaunchLog "Closing game process $($Process.Id). $reason"
             }
             $Process.Refresh()
-            [void]$Process.CloseMainWindow()
+            try { [void]$Process.CloseMainWindow() }
+            catch [InvalidOperationException] { if (!$Process.HasExited) { throw } }
             $nextClose = [DateTime]::UtcNow.AddSeconds(3)
         }
     }
     Write-LaunchLog "Game process $($Process.Id) exited with code $($Process.ExitCode)."
+    if (!$problem -and (Test-Path -LiteralPath $errorFile -PathType Leaf)) {
+        $problem = "Mod 同步错误 $([IO.File]::ReadAllText($errorFile).Trim())"
+    }
     if ($problem) { throw $problem }
     if (!$route -and (Test-Path -LiteralPath $apply -PathType Leaf)) {
         $request = [IO.File]::ReadAllText($apply).Trim()
@@ -290,18 +296,22 @@ $bytes[$steamOffset + $replacement.Length] = 0
 
 $alternateBootstrap = $null
 $gameBootstrap = $null
+$hasChineseMod = $false
 if ($FriendsOnly) {
     # The Chinese patch (cn_rep+_3568677664) changes the user profile loader name in place.
     $bootstrapOffset = Get-Offset (Get-BuildRva 0x7A1694 0x7A2754)
     $bootstrapName = $ascii.GetString($bytes, $bootstrapOffset, 8)
     $bootstrapCandidate = Join-Path $game 'bootstp.dll'
-    $hasChineseMod = (Test-Path -LiteralPath (Join-Path $game 'mods/cn_rep+_3568677664') -PathType Container) -or
-        (Test-Path -LiteralPath (Join-Path $game 'mods/rgon_cn_rep+_3630337418') -PathType Container)
+    foreach ($name in 'cn_rep+_3568677664', 'rgon_cn_rep+_3630337418') {
+        $mod = Join-Path $game "mods/$name"
+        if ([IO.Directory]::Exists($mod) -and ![IO.File]::Exists((Join-Path $mod 'disable.it'))) { $hasChineseMod = $true }
+    }
     if ($bootstrapName -ceq "bootstp`0") {
         if (Test-Path -LiteralPath $bootstrapCandidate -PathType Leaf) {
             $alternateBootstrap = $ascii.GetBytes("userenv`0")
             $gameBootstrap = $bootstrapCandidate
         } else {
+            $alternateBootstrap = $ascii.GetBytes("bootstp`0")
             $ascii.GetBytes("userenv`0").CopyTo($bytes, $bootstrapOffset)
         }
     } elseif ($bootstrapName -ceq "userenv`0") {
@@ -312,7 +322,7 @@ if ($FriendsOnly) {
         } else {
             $alternateBootstrap = $ascii.GetBytes("bootstp`0")
         }
-    }
+    } else { throw "请核对 $gameBuild 语言补丁入口。" }
 
     # 本地 Mod 提示与重启提示转到联机准备检查的正常返回。
     $modsPrompt = Get-Offset (Get-BuildRva 0x521108 0x521618)
@@ -348,13 +358,40 @@ $processName = if ($FriendsOnly) { $friendsProcess } else { $ordinaryProcess }
 $exe = Join-Path $install "$processName.exe"
 $bridge = Join-Path $install 'bm_steam.dll'
 $transportLog = Join-Path $install 'transport.log'
+$linkedDirectories = 'resources', 'mods', 'data', 'tools'
+$linksReady = $true
+foreach ($name in $linkedDirectories) {
+    $source = Join-Path $game $name
+    if (![IO.Directory]::Exists($source)) { continue }
+    $link = Join-Path $install $name
+    if (!(Test-Path -LiteralPath $link)) {
+        $linksReady = $false
+        continue
+    }
+    $existing = Get-Item -LiteralPath $link -Force
+    if ($existing.LinkType -ne 'Junction' -or $source -notin @($existing.Target)) {
+        throw "请检查联机副本的 $name 路径。"
+    }
+}
+$gameDlls = @(Get-ChildItem -LiteralPath $game -Filter '*.dll' -File | Where-Object Name -ne 'bm_steam.dll')
+$dllsReady = $true
+foreach ($dll in $gameDlls) {
+    if (![IO.File]::Exists((Join-Path $install $dll.Name))) { $dllsReady = $false }
+}
 $sameExecutable = [BetterMultiplayer.FileBytes]::Matches($exe, $bytes)
-$requiresPreparation = !(Test-Path -LiteralPath $exe -PathType Leaf) -or !(Test-Path -LiteralPath $bridge -PathType Leaf)
+$requiresPreparation = !$linksReady -or !$dllsReady -or !(Test-Path -LiteralPath $exe -PathType Leaf) -or !(Test-Path -LiteralPath $bridge -PathType Leaf)
 $transportBytes = [IO.File]::ReadAllBytes($TransportDll)
 $sameTransport = [BetterMultiplayer.FileBytes]::Matches($bridge, $transportBytes)
 $sameBootstrap = !$gameBootstrap -or
     [BetterMultiplayer.FileBytes]::Matches((Join-Path $install 'bootstp.dll'), [IO.File]::ReadAllBytes($gameBootstrap))
-if ($FriendsOnly -and (!$sameTransport -or !$sameExecutable -or !$sameBootstrap)) { $requiresPreparation = $true }
+$language = Join-Path $game 'language_unlocker.dll'
+$sameLanguage = ![IO.File]::Exists($language) -or
+    [BetterMultiplayer.FileBytes]::Matches((Join-Path $install 'language_unlocker.dll'), [IO.File]::ReadAllBytes($language))
+$sameSteam = [BetterMultiplayer.FileBytes]::Matches((Join-Path $install 'steam_api.dll'), $steamBytes)
+$sameMarker = !($gameBootstrap -or $hasChineseMod) -or [IO.File]::Exists((Join-Path $install 'cn_check_bypass.it'))
+if ($FriendsOnly -and (!$sameTransport -or !$sameExecutable -or !$sameBootstrap -or !$sameLanguage -or !$sameSteam -or !$sameMarker)) {
+    $requiresPreparation = $true
+}
 if ($Action -eq 'Prepare' -or ($Action -eq 'Launch' -and $requiresPreparation)) {
     if (Get-Process -Name $ordinaryProcess, $friendsProcess -ErrorAction SilentlyContinue) { throw '请退出联机副本后再更新。' }
     [void][IO.Directory]::CreateDirectory($install)
@@ -382,29 +419,25 @@ if ($Action -eq 'Prepare' -or ($Action -eq 'Launch' -and $requiresPreparation)) 
         [IO.File]::WriteAllBytes($exe, $bytes)
     }
     $sameExecutable = $true
-    foreach ($dll in Get-ChildItem -LiteralPath $game -Filter '*.dll' -File) {
-        if ($dll.Name -ine 'bm_steam.dll') { Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $install $dll.Name) -Force }
+    foreach ($dll in $gameDlls) {
+        Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $install $dll.Name) -Force
     }
+    $dllsReady = $true
     if ($gameBootstrap -or $hasChineseMod) {
         $bypassFile = Join-Path $install 'cn_check_bypass.it'
         if (!(Test-Path -LiteralPath $bypassFile -PathType Leaf)) {
             [IO.File]::WriteAllText($bypassFile, 'Better Multiplayer')
         }
     }
-    $sameBootstrap = $true
-    foreach ($name in 'resources', 'mods', 'data', 'tools') {
+    $sameBootstrap = $sameLanguage = $sameMarker = $true
+    foreach ($name in $linkedDirectories) {
         $source = Join-Path $game $name
         $link = Join-Path $install $name
-        if (!(Test-Path -LiteralPath $source -PathType Container)) { continue }
-        if (Test-Path -LiteralPath $link) {
-            $existing = Get-Item -LiteralPath $link -Force
-            if ($existing.LinkType -ne 'Junction' -or $source -notin @($existing.Target)) {
-                throw "请检查联机副本的 $name 路径。"
-            }
-        } else {
+        if ([IO.Directory]::Exists($source) -and !(Test-Path -LiteralPath $link)) {
             New-Item -ItemType Junction -Path $link -Target $source | Out-Null
         }
     }
+    $linksReady = $true
     Copy-Item -LiteralPath $TransportDll -Destination $bridge -Force
     $sameTransport = [BetterMultiplayer.FileBytes]::Matches($bridge, $transportBytes)
     if ($Action -eq 'Prepare') {
@@ -416,9 +449,9 @@ if ($Action -eq 'Prepare' -or ($Action -eq 'Launch' -and $requiresPreparation)) 
 if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or !(Test-Path -LiteralPath $bridge -PathType Leaf)) {
     throw '请先用 Prepare 建立联机副本。'
 }
-if (!$sameExecutable -or
+if (!$linksReady -or !$dllsReady -or !$sameExecutable -or
     !$sameTransport -or
-    !$sameBootstrap -or
+    !$sameBootstrap -or !$sameLanguage -or !$sameMarker -or
     ![BetterMultiplayer.FileBytes]::Matches((Join-Path $install 'steam_api.dll'), $steamBytes)) {
     throw '请重新核对联机副本并运行 Prepare。'
 }
@@ -440,7 +473,9 @@ try {
     catch [Threading.AbandonedMutexException] { $locked = $true }
     if (!$locked) { throw '已有 Steam P2P 启动脚本在运行。' }
     $syncHelper = Join-Path $PSScriptRoot 'bm_modsync.exe'
-    $syncEnabled = $FriendsOnly -and (Test-Path -LiteralPath $syncHelper -PathType Leaf)
+    if (![IO.File]::Exists($syncHelper)) { $syncHelper = Join-Path (Split-Path -Parent $TransportDll) 'bm_modsync.exe' }
+    if ($FriendsOnly -and ![IO.File]::Exists($syncHelper)) { throw '请检查 bm_modsync.exe。' }
+    $syncEnabled = $FriendsOnly
     $rejoin = ''
     $restoredRoom = ''
     $modsOverride = ''
@@ -453,6 +488,9 @@ try {
         $start.EnvironmentVariables['SteamGameId'] = '250900'
         $start.EnvironmentVariables['BETTERMULTIPLAYER_TRANSPORT_LOG'] = $transportLog
         $start.EnvironmentVariables['BETTERMULTIPLAYER_FRIENDS_ONLY'] = if ($FriendsOnly) { '1' } else { '0' }
+        foreach ($key in 'BETTERMULTIPLAYER_MODSYNC','BETTERMULTIPLAYER_MODSYNC_REJOIN','BETTERMULTIPLAYER_MODS_ENABLED') {
+            $start.EnvironmentVariables.Remove($key)
+        }
         if (!$syncEnabled) {
             $process = [Diagnostics.Process]::Start($start)
             try {

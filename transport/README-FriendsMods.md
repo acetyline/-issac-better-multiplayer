@@ -28,27 +28,25 @@
 
 ## 失步恢复
 
-双方用同一版好友包启动。失步后，房主在原对局继续，客机确认游戏显示的加入提示，也可从 **Friend Match** 重新加入房主。客机回房后，房主清完当前房间即可同步房主的房间检查点，一起继续这一局。下楼时也会同步楼层检查点。
+所有成员使用本次发布的同一版安装包。失步后，房主在原对局继续，客机确认加入提示，也可从 **Friend Match** 重回房间。Mod 和角色列表核对完成后，房主清房并稍候，或进入下一层，即可同步检查点。
 
 ## Mod 同步
 
 房主在建房前选好 Mod 和配置。客机需要同步时，会先看到游戏内弹窗，列出待下载的工坊 Mod。选择继续后，Steam 会准备所需 Mod，客机会重启并尝试回到原房。选择取消可留在游戏，离开房间后可重新尝试。两种房间都会对齐启用列表、Mod Config Menu 中文版的设置，以及 Mod 数据目录里的 config.json、settings.json 和 options.json。私人制作的本地 Mod 由各位玩家提前安装。
 
-启动器和 Mod 同步组件无需读取或写入 `options.ini`。联机副本在游戏进程内选择 Steam 联机模式，同步重启时在本次游戏进程内采用房主的 Mod 总开关。游戏保存设置时会保留玩家原来的值。
+TimeMachine [Fixed] 与 Range fix for Bones & Sword 会同步三个存档槽中的配置。Mod Config Menu 中文版会保留各自的对局数据。同步前的本地配置保存在游戏目录的 `BetterMultiplayerBackups` 中。
 
 启用角色 Mod 后，继续在好友房选角菜单向左或右切换即可找到自定义角色，普通和里角色沿用原菜单切换键。好友房沿用单人角色的肖像资源。开局前会核对双方加载的角色列表。
 
 ## GoodTrip 与 GoodTripPlus
 
-好友版推荐搭配工坊 **GoodTripPlus**（`3813175350`，需启用 MiniMAPI `1978904635`）。启用 GoodTripPlus 时，好友版会自动接管其联机传送并同步到全队，无需额外配置。
+联机时，房主按住地图键选择已探索的房间，全队同步传送。启用 GoodTripPlus 和 MiniMAPI 时，联机沿用内置快传操作，单人模式沿用 GoodTripPlus 操作。
 
-未安装 GoodTripPlus 时，好友版会自动启用内置快传作为回退（已修复大房间下鼠标坐标偏移与点击失效问题）。好友版会跳过旧版 `GoodTrip`（`1630477831`）以免冲突。
+## TimeMachine、共享随机数与内置防失步
 
-## TimeMachine、共享随机数与内置防失步（DesyncGuard）
+联机支持 **TimeMachine** 和 **TimeMachine [Fixed]**。同时启用时优先使用 Fixed。内置防失步功能会处理联机随机数、方向输入、跟班及属性缓存。
 
-好友联机同时支持原版 **TimeMachine**（`2617557401`）和 **TimeMachine [Fixed]**（`3169946719`），并同步相关配置。
-
-联机模拟期间会自动提供全局确定性 `math.random`、`Random()`、`RandomVector()` 与本地输入/控制台隔离，并内置防失步守卫（参考 `IsaacOnlineDesyncGuard`，对高危跟班如水蛭、长腿蛛、沙袋、Spider Mod、三四级肉哥/绷带妹、血狗以及 R 键/亮暗灯泡/里以撒被动道具切换等自动稳定与重算属性缓存，同时自动跳过独立版 `3760197742` 避免与 TimeMachine 冲突）。
+房主按反引号键打开联机控制台。输入 `giveitem c1` 为首位玩家添加道具，输入 `removeitem c1` 移除道具。编号范围为 `c1` 到 `c732`。
 
 其他 Mod 也可以在同步的游戏更新回调中使用 `BetterMultiplayerRng.Float(stream, entitySeed, actorSeed, sample)` 或 `IsaacOnlineDesyncGuard.API`。
 

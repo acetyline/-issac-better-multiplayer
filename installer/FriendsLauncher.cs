@@ -31,8 +31,8 @@ internal sealed class FriendsLauncher
         string mods = Path.Combine(gameDirectory, "mods");
         if (!Directory.Exists(mods))
             return false;
-        return Directory.Exists(Path.Combine(mods, "cn_rep+_3568677664")) ||
-            Directory.Exists(Path.Combine(mods, "rgon_cn_rep+_3630337418"));
+        return new[] { "cn_rep+_3568677664", "rgon_cn_rep+_3630337418" }.Any(name =>
+            Directory.Exists(Path.Combine(mods, name)) && !File.Exists(Path.Combine(mods, name, "disable.it")));
     }
 
     internal FriendsLauncher(string game, string original, string nativeRoot, string transport)
@@ -61,15 +61,22 @@ internal sealed class FriendsLauncher
             FriendsGameImage.Matches(Path.Combine(install, SteamLibrary), steam) &&
             (bootstrap == null || FriendsGameImage.Matches(Path.Combine(install, "bootstp.dll"), bootstrap)) &&
             (languageUnlocker == null || FriendsGameImage.Matches(Path.Combine(install, "language_unlocker.dll"), languageUnlocker)) &&
-            (!image.NeedsChineseBootstrap || File.Exists(Path.Combine(install, "cn_check_bypass.it")));
+            (!(image.NeedsChineseBootstrap || hasChinesePatchMod) || File.Exists(Path.Combine(install, "cn_check_bypass.it"))) &&
+            Directory.EnumerateFiles(game, "*.dll").All(file => File.Exists(Path.Combine(install, Path.GetFileName(file))));
     }
 
     internal void Prepare(bool reinstall)
     {
+        Directory.CreateDirectory(install);
+        foreach (string name in LinkedDirectories)
+        {
+            string source = Path.Combine(game, name);
+            if (Directory.Exists(source))
+                GameDirectoryLink.Ensure(Path.Combine(install, name), source);
+        }
         if (!reinstall && IsPrepared())
             return;
 
-        Directory.CreateDirectory(install);
         image.Publish(executable);
         foreach (string file in Directory.EnumerateFiles(game, "*.dll"))
         {
@@ -77,8 +84,7 @@ internal sealed class FriendsLauncher
             if (!String.Equals(name, Bridge, StringComparison.OrdinalIgnoreCase))
             {
                 string destination = Path.Combine(install, name);
-                FriendsInstallation.ClearReadOnly(destination);
-                File.Copy(file, destination, true);
+                FriendsInstallation.Publish(destination, path => File.Copy(file, path));
             }
         }
         if (image.NeedsChineseBootstrap || hasChinesePatchMod)
@@ -86,12 +92,6 @@ internal sealed class FriendsLauncher
             string bypass = Path.Combine(install, "cn_check_bypass.it");
             if (!File.Exists(bypass))
                 FriendsInstallation.Publish(bypass, path => File.WriteAllText(path, Program.Title));
-        }
-        foreach (string name in LinkedDirectories)
-        {
-            string source = Path.Combine(game, name);
-            if (Directory.Exists(source))
-                GameDirectoryLink.Ensure(Path.Combine(install, name), source);
         }
         FriendsInstallation.Publish(Path.Combine(install, Bridge), path => File.WriteAllBytes(path, library));
         if (!IsPrepared())
@@ -121,6 +121,7 @@ internal sealed class FriendsLauncher
                 start.EnvironmentVariables["BETTERMULTIPLAYER_FRIENDS_ONLY"] = "1";
                 start.EnvironmentVariables["BETTERMULTIPLAYER_MODSYNC"] = session;
                 start.EnvironmentVariables["BETTERMULTIPLAYER_MODSYNC_REJOIN"] = rejoin;
+                start.EnvironmentVariables.Remove("BETTERMULTIPLAYER_MODS_ENABLED");
                 if (modsOverride.Length != 0)
                     start.EnvironmentVariables["BETTERMULTIPLAYER_MODS_ENABLED"] = modsOverride;
                 using (var process = Process.Start(start))
@@ -194,7 +195,7 @@ internal sealed class FriendsLauncher
                     try
                     {
                         RunModSync(helper, "scan", session, match.Groups[1].Value);
-                        File.WriteAllText(Path.Combine(session, "scan-ready.txt"), request);
+                        FriendsInstallation.Publish(Path.Combine(session, "scan-ready.txt"), path => File.WriteAllText(path, request));
                         scanned = request;
                     }
                     catch (IOException error) { problem = error.Message; }
@@ -209,7 +210,8 @@ internal sealed class FriendsLauncher
                 if (nextClose == DateTime.MinValue)
                     Note("Closing game process " + process.Id + " for Mod synchronization.");
                 process.Refresh();
-                process.CloseMainWindow();
+                try { process.CloseMainWindow(); }
+                catch (InvalidOperationException) { if (!process.HasExited) throw; }
                 nextClose = DateTime.UtcNow.AddSeconds(3);
             }
         }
@@ -230,6 +232,8 @@ internal sealed class FriendsLauncher
             case "setup": return "请用新版好友联机安装程序重新安装 Mod 同步组件。";
             case "goodtrip": return "内置快传没有加载。请重新启动游戏，并检查 transport.log。";
             case "rng": return "共享随机数初始化失败。若已启用 TimeMachine，请检查它的版本和 transport.log。";
+            case "scripts": return "Mod 脚本加载失败。请查看 transport.log 中的脚本路径和游戏日志。";
+            case "roster": return "请检查联机角色列表和角色 Mod 加载顺序。";
             case "manifest": return "请房主检查已启用的 Mod 并重新建房。";
             case "timeout": return "Mod 同步已超时。请在 Steam 的下载页面检查工坊项目后重新加入。";
             default: return "";

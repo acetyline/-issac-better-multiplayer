@@ -12,7 +12,7 @@ internal sealed class FriendsGameImage
         "SteamInternal_FindOrCreateUserInterface", "SteamInternal_SteamAPI_Init"
     };
 
-    private readonly byte[] bytes;
+    private readonly byte[] bytes, legacy;
     private readonly bool j514;
     private readonly int sections, sectionCount, bootstrapOffset;
     internal readonly bool NeedsChineseBootstrap;
@@ -36,6 +36,7 @@ internal sealed class FriendsGameImage
 
         bootstrapOffset = Offset(Rva(0x7a1694, 0x7a2754), 8);
         string bootstrap = Encoding.ASCII.GetString(bytes, bootstrapOffset, 8);
+        if (bootstrap != "userenv\0" && bootstrap != "bootstp\0") throw InvalidImage();
         bool patchedInExe = bootstrap == "bootstp\0";
         if (patchedInExe && !hasChineseBootstrapDll)
         {
@@ -63,6 +64,7 @@ internal sealed class FriendsGameImage
         Replace(Rva(0x521108, 0x521618), new byte[] { 0x74, 0x2a }, new byte[] { 0x74, 0x0a });
         Replace(Rva(0x521112, 0x521622), new byte[] { 0x74, 0x12 }, new byte[] { 0x74, 0 });
 
+        legacy = (byte[])bytes.Clone();
         Replace(Rva(0x53abc8, 0x53b0e8),
             new byte[] { 0x8b, 0x75, 0x08, 0x89, 0xb1, 0xc0, 0, 0, 0 }, new byte[] { 0x6a, 0x01, 0x5e });
         Replace(Rva(0x59a2fe, 0x59a96e),
@@ -184,8 +186,17 @@ internal sealed class FriendsGameImage
 
     internal void Publish(string path)
     {
-        if (File.Exists(path) && Matches(File.ReadAllBytes(path), bytes))
-            return;
+        if (File.Exists(path))
+        {
+            var existing = File.ReadAllBytes(path);
+            if (Matches(existing, bytes)) return;
+            if (existing.Length != bytes.Length) throw InvalidImage();
+            string loader = Encoding.ASCII.GetString(existing, bootstrapOffset, 8);
+            if (loader != "userenv\0" && loader != "bootstp\0") throw InvalidImage();
+            Array.Copy(bytes, bootstrapOffset, existing, bootstrapOffset, 8);
+            if (!Matches(existing, bytes) && !Matches(existing, legacy))
+                throw new IOException("请先备份联机副本「" + path + "」。");
+        }
         FriendsInstallation.Publish(path, temporary => File.WriteAllBytes(temporary, bytes));
     }
 }
