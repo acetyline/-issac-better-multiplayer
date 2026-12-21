@@ -26,4 +26,4 @@ if ($LASTEXITCODE -eq 0) { & "$env:TEMP\bm-stability.exe" }
 
 ## 发布
 
-0.5.3 的安装版和便携版位于 `dist/Friends-Only/`。GitHub Release 使用标签 `v0.5.3`，工坊版将同一份安装程序打包到 `installer.zip`。
+0.5.4 的安装版和便携版位于 `dist/Friends-Only/`。GitHub Release 使用标签 `v0.5.4`，工坊版将同一份安装程序打包到 `installer.zip`。

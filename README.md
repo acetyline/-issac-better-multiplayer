@@ -1,10 +1,10 @@
-# Better Multiplayer 0.5.3
+# Better Multiplayer 0.5.4
 
 简体中文 · [English](README.en.md)
 
-[安装版 EXE](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.3/BetterMultiplayer-0.5.3-Friends-Mods-Setup.exe) · [便携版 ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.3/BetterMultiplayer-0.5.3-Friends-Mods.zip) · [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=schinese)
+[安装版 EXE](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.4/BetterMultiplayer-0.5.4-Friends-Mods-Setup.exe) · [便携版 ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.4/BetterMultiplayer-0.5.4-Friends-Mods.zip) · [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=schinese)
 
-房主和客机请一起升级到 **0.5.3**，并使用相同的游戏版本。支持 Windows Steam 版《以撒的结合：忏悔+》1.9.7.19.J511 和 1.9.7.20.J514。
+房主和客机请一起升级到 **0.5.4**，并使用相同的游戏版本。支持 Windows Steam 版《以撒的结合：忏悔+》1.9.7.19.J511 和 1.9.7.20.J514。
 
 ## 安装与联机
 
@@ -26,7 +26,7 @@
 
 [好友版说明](transport/README-FriendsMods.md) · [构建说明](BUILD.md) · [GoodTrip 原作](https://steamcommunity.com/sharedfiles/filedetails/?id=1630477831) · 反馈 QQ 群 1137540529
 
-## 0.5.3 更新日志（相比 0.4.0）
+## 0.5.4 更新日志（相比 0.4.0）
 
 ### 新增与改进
 
@@ -43,6 +43,7 @@
 
 ### 问题修复
 
+- 修复部分联机房主的地图键和快传功能失效的问题。
 - 降低长时间联机时的闪退风险。
 - 降低开地图时的闪退和失步风险。
 - 修复客机地图键失效的问题。

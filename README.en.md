@@ -1,10 +1,10 @@
-# Better Multiplayer 0.5.3
+# Better Multiplayer 0.5.4
 
 [简体中文](README.md) · English
 
-[Windows installer](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.3/BetterMultiplayer-0.5.3-Friends-Mods-Setup.exe) · [Portable ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.3/BetterMultiplayer-0.5.3-Friends-Mods.zip) · [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=english)
+[Windows installer](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.4/BetterMultiplayer-0.5.4-Friends-Mods-Setup.exe) · [Portable ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.4/BetterMultiplayer-0.5.4-Friends-Mods.zip) · [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=english)
 
-The host and all guests should install **0.5.3** and use the same game version. Supports The Binding of Isaac: Repentance+ for Windows on Steam, builds 1.9.7.19.J511 and 1.9.7.20.J514.
+The host and all guests should install **0.5.4** and use the same game version. Supports The Binding of Isaac: Repentance+ for Windows on Steam, builds 1.9.7.19.J511 and 1.9.7.20.J514.
 
 ## Install and play
 
@@ -26,7 +26,7 @@ To restore the original launcher, close the game and run `BetterMultiplayer-Unin
 
 [Player guide in Chinese](transport/README-FriendsMods.md) · [Build guide in Chinese](BUILD.md) · [Original GoodTrip](https://steamcommunity.com/sharedfiles/filedetails/?id=1630477831) · Feedback via QQ group 1137540529
 
-## Changes from 0.4.0 to 0.5.3
+## Changes from 0.4.0 to 0.5.4
 
 ### Features and improvements
 
@@ -43,6 +43,7 @@ To restore the original launcher, close the game and run `BetterMultiplayer-Unin
 
 ### Fixes
 
+- Fixed the map and fast travel failing to open for some co-op hosts.
 - Reduced the risk of crashes during long sessions.
 - Reduced the risk of crashes and desyncs when opening the map.
 - Fixed the map key failing to respond for guests.

@@ -1,4 +1,4 @@
-# Better Multiplayer 0.5.3 好友 Mod 预览版
+# Better Multiplayer 0.5.4 好友 Mod 预览版
 
 支持 Windows Steam 版 Repentance+ 1.9.7.19.J511 和 1.9.7.20.J514。房间成员须使用相同的游戏版本和联机客户端。
 

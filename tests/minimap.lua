@@ -36,7 +36,7 @@ Isaac = {
 gt = {
     Name = "GoodTripPlus", get_map_hold_state = noop,
     is_map_key_pressed = function() return custom end, get_map_key_binding = yes,
-    teleport_to_grid_index = noop, _bmMapPatched = true,
+    teleport_to_grid_index = noop, _bmMapPatched = true, _bmLocalInput = {},
     step = function()
         steps = steps + 1
         if broken then error("fixture failure") end
@@ -115,6 +115,38 @@ render(true, 2)
 gt:step()
 gt:render_cursor()
 assert(steps == 1 and cursors == 1)
+local old_steps, old_cursors = steps, cursors
+for _, build in ipairs({511, 514}) do
+    local pad = build == 514 and 4 or 3
+    local function read(_, slot)
+        assert(slot == -2 and build == 511 or slot >= 0 and slot <= pad)
+        return slot == pad
+    end
+    Input = {IsActionPressed = read, IsActionTriggered = read}
+    if build == 514 then Input.GetKeyboardDeviceId = function() return -2 end end
+    for _, id in ipairs({4, 65537, 2147483649, -2147483647}) do
+        device = id
+        role = 1
+        render(true, 10)
+        assert(api:IsLarge())
+        gt:step()
+        gt:render_cursor()
+        assert(steps == old_steps + 1 and cursors == old_cursors + 1)
+        old_steps, old_cursors = steps, cursors
+        assert(gt._bmLocalInput.IsActionPressed(1, id))
+        assert(gt._bmLocalInput.IsActionTriggered(1, id))
+        render(false, 1)
+        assert(not api:IsLarge())
+        role = 2
+        render(true, 10)
+        assert(api:IsLarge())
+        gt:step()
+        gt:render_cursor()
+        assert(steps == old_steps and cursors == old_cursors)
+        render(false, 1)
+    end
+end
+role = 1
 device = 4294967294
 local function try_plus()
     tick = tick + 1
@@ -136,14 +168,14 @@ try_plus()
 MinimapAPI = api
 gt._bmMapPatched = nil
 try_plus()
-assert(steps == 1 and cursors == 1)
+assert(steps == old_steps and cursors == old_cursors)
 gt._bmMapPatched = true
 try_plus()
-assert(steps == 2 and cursors == 2)
+assert(steps == old_steps + 1 and cursors == old_cursors + 1)
 broken = true
 try_plus()
 try_plus()
-assert(steps == 3 and cursors == 2)
+assert(steps == old_steps + 2 and cursors == old_cursors + 1)
 role = 0
 assert(api:GetConfig("MouseTeleport"))
 run("MC_PRE_GAME_EXIT")

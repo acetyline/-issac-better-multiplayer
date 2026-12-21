@@ -321,8 +321,8 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
         const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
         const IMAGE_NT_HEADERS32 *pe = (const IMAGE_NT_HEADERS32 *)(image + dos->e_lfanew);
         bm_game_j514 = pe->FileHeader.TimeDateStamp == 0x6b0775bf;
-        report(bm_runtime_install() ? "0.5.3 device and window guards ready.\r\n" :
-                                      "0.5.3 runtime guard signature mismatch.\r\n");
+        report(bm_runtime_install() ? "0.5.4 device and window guards ready.\r\n" :
+                                      "0.5.4 runtime guard signature mismatch.\r\n");
         settings_ready = bm_settings_install(bm_friends_only());
         report(settings_ready ? "Session options hooks ready.\r\n" : "Session options hooks unavailable.\r\n");
         if (modsync_enabled())

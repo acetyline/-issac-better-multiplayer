@@ -20,19 +20,36 @@ local function map_available()
     return ok and type(cells) == "table" and next(cells) ~= nil
 end
 
-local function valid_controller()
+local controllers = {-2, 0, 1, 2, 3}
+
+local function input_slot(id)
+    if id ~= -2 and (id < 0 or id > 3) then return end
+    if type(Input.GetKeyboardDeviceId) == "function" then return id == -2 and 0 or id + 1 end
+    return id
+end
+
+local function local_action(query, action)
+    for _, id in ipairs(controllers) do
+        if query(action, input_slot(id)) then return true end
+    end
+    return false
+end
+
+-- Online player IDs may refer to virtual controllers. Only local slots reach Input.
+local function player_controller()
     local game = Game()
     if game:GetNumPlayers() == 0 then return end
     local p = Isaac.GetPlayer(0)
     if not p or not p:Exists() then return end
     local id = math.tointeger(p.ControllerIndex)
+    if not id or id == -1 or id == 4294967295 then return end
     if id == 4294967294 then id = -2 end
-    if id == -2 or (id and id >= 0 and id <= 3) then return id end
+    if id == -2 or (id >= 0 and id <= 3) or role() ~= 0 then return id end
 end
 
 local function plus_ui_active()
     return plus_ready and run_ready and not room_pending and plus == rawget(_G, "gt")
-        and not Game():IsPaused() and map_available() and valid_controller() ~= nil
+        and not Game():IsPaused() and map_available() and player_controller() ~= nil
 end
 
 local function clear_hold()
@@ -91,7 +108,7 @@ local function update_map_input()
     bind_plus()
     local r = role()
     local ready = map_available()
-    local controller = valid_controller()
+    local controller = player_controller()
     local interrupted = Game():IsPaused() or (r ~= 2 and controller == nil) or Game():GetNumPlayers() == 0
     local use_plus = ready and plus and hasGoodTripPlus() and plus ~= failed_plus and type(plus.step) == "function"
         and type(plus.teleport_to_grid_index) == "function" and minimap._gtpMapInputInstalled
@@ -115,7 +132,12 @@ local function update_map_input()
     local down = mapPressed()
     if not down and use_plus and controller and plus_key_pressed and plus.get_map_key_binding
         and (plus:get_map_key_binding("MapKeyboardKey") or plus:get_map_key_binding("MapControllerKey")) then
-        down = plus_key_pressed(plus)
+        for _, id in ipairs(controllers) do
+            if plus_key_pressed(plus, id) then
+                down = true
+                break
+            end
+        end
     end
     if down then
         if not hold_start then
@@ -141,6 +163,18 @@ bind_plus = function()
     plus = mod
     if mod._bmMapRole == role then return end
     mod._bmMapRole = role
+
+    -- The preloaded Plus script owns this local Input table.
+    local input = mod._bmLocalInput
+    if input then
+        for _, method in ipairs({"IsActionPressed", "IsActionTriggered"}) do
+            input[method] = function(action, slot)
+                if role() == 0 then return Input[method](action, slot) end
+                if action == ButtonAction.ACTION_MAP then return false end
+                return local_action(Input[method], action)
+            end
+        end
+    end
 
     local function guarded(fn, ...)
         local ok, value = pcall(fn, ...)
@@ -178,6 +212,14 @@ bind_plus = function()
             local r = role()
             if r == 0 then return orig_map_pressed(...) end
             return held_frames > 0
+        end
+    end
+
+    local orig_triggered = mod.is_map_key_triggered
+    if type(orig_triggered) == "function" then
+        mod.is_map_key_triggered = function(...)
+            if role() == 0 then return orig_triggered(...) end
+            return held_frames == 1
         end
     end
 
@@ -356,11 +398,6 @@ local function refresh_state()
     end
     crid = crd.GridIndex
     return true
-end
-
-local function input_slot(id)
-    if type(Input.GetKeyboardDeviceId) == "function" then return id == -2 and 0 or id + 1 end
-    return id
 end
 
 local function is_map_pressed(current_role, device)
@@ -896,7 +933,6 @@ local function draw_minimap(view_only)
     end
 end
 
-local controllers = {-2, 0, 1, 2, 3}
 local function local_action_value(action)
     local best = 0
     for _, id in ipairs(controllers) do
@@ -1060,7 +1096,7 @@ local function on_render()
     if not run_ready or room_pending then return end
     ensure_eid_chinese()
     local current_role = role()
-    local controller = valid_controller()
+    local controller = player_controller()
     if reset_selection then
         reset_selection = false
         mmp_ctrl, mouse_magnet, prev_map_held, ui_timer = false, false, false, 0
@@ -1106,8 +1142,8 @@ local function on_render()
     end
 
     if map_triggered or ((held or mmp_pin == 1) and level:GetRooms().Size ~= mapped_count)
-        or Input.IsActionTriggered(ButtonAction.ACTION_ITEM, device)
-        or Input.IsActionTriggered(ButtonAction.ACTION_PILLCARD, device) then
+        or (device and (Input.IsActionTriggered(ButtonAction.ACTION_ITEM, device)
+            or Input.IsActionTriggered(ButtonAction.ACTION_PILLCARD, device))) then
         get_grid_room()
         if keyboardmap then
             prep_minimap()

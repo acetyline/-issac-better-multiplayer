@@ -1,7 +1,7 @@
 local mod = RegisterMod("Better Multiplayer", 1)
 
-local REQUIRED_VERSION = "0.5.3"
-local REQUIRED_BUILD = 503
+local REQUIRED_VERSION = "0.5.4"
+local REQUIRED_BUILD = 504
 local DISPLAY_DURATION_MS = 20000
 
 local font = nil

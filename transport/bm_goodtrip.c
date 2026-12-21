@@ -724,7 +724,8 @@ static void prepare_goodtrip_plus(Lua *state, const char *main_path, size_t main
     static const char before[] = "player:SetShootingCooldown(2)";
     static const char after[] =
         "if gt._bmMapRole and gt._bmMapRole() == 0 then player:SetShootingCooldown(2) end";
-    static const char marker[] = "\ngt._bmMapPatched = true\n";
+    static const char prefix[] = "local Input = setmetatable({}, {__index=Input})\n";
+    static const char marker[] = "\ngt._bmLocalInput = Input\ngt._bmMapPatched = true\n";
     if (!main_path || main_length < 8 || !script_ends_with(main_path, main_length, "main.lua") ||
         !lua_getglobal || !lua_getfield || !lua_setfield || !lua_check_stack(state, 4))
         return;
@@ -764,7 +765,7 @@ static void prepare_goodtrip_plus(Lua *state, const char *main_path, size_t main
         return;
     }
 
-    char *source = malloc((size_t)size + sizeof(after) + sizeof(marker));
+    char *source = malloc((size_t)size + sizeof(prefix) + sizeof(after) + sizeof(marker));
     char *chunk = malloc(gtp_len + 2);
     const bool read_ok = source && chunk && fread(source, 1, (size_t)size, file) == (size_t)size;
     fclose(file);
@@ -784,10 +785,14 @@ static void prepare_goodtrip_plus(Lua *state, const char *main_path, size_t main
             chunk[0] = '@';
             memcpy(chunk + 1, gtp_path, gtp_len + 1);
             const size_t skip_bom = cur_size >= 3 && memcmp(source, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;
+            cur_size -= skip_bom;
+            memmove(source + sizeof(prefix) - 1, source + skip_bom, cur_size);
+            memcpy(source, prefix, sizeof(prefix) - 1);
+            cur_size += sizeof(prefix) - 1;
             const int top = lua_top(state);
             if (lua_getglobal(state, "package") == 5 &&
                 lua_getfield(state, -1, "preload") == 5 &&
-                lua_load(state, source + skip_bom, cur_size - skip_bom, chunk, "t") == 0) {
+                lua_load(state, source, cur_size, chunk, "t") == 0) {
                 lua_setfield(state, -2, "scripts.gtp");
             }
             lua_reset_top(state, top);

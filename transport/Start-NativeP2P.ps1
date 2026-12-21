@@ -62,7 +62,7 @@ $game = [IO.Path]::GetFullPath($GameDirectory)
 $stock = if ($OriginalExecutable) { [IO.Path]::GetFullPath($OriginalExecutable) } else { Join-Path $game 'isaac-ng.exe' }
 if (!$OriginalExecutable -and $FriendsOnly -and [IO.File]::Exists($stock)) {
     $entry = try { [Reflection.AssemblyName]::GetAssemblyName($stock).Name } catch [BadImageFormatException] { $null }
-    if ($entry -in 'BetterMultiplayer-0.5.3-Friends-Mods-Setup', 'BetterMultiplayer-0.5.2-Friends-Mods-Setup', 'BetterMultiplayer-0.5.1-Friends-Mods-Setup', 'BetterMultiplayer-0.5.0-Friends-Mods-Setup', 'BetterMultiplayer-0.4.0-Friends-Mods-Setup', 'BetterMultiplayer-0.3.0-preview-J511-Friends-Mods-Setup') {
+    if ($entry -in 'BetterMultiplayer-0.5.4-Friends-Mods-Setup', 'BetterMultiplayer-0.5.3-Friends-Mods-Setup', 'BetterMultiplayer-0.5.2-Friends-Mods-Setup', 'BetterMultiplayer-0.5.1-Friends-Mods-Setup', 'BetterMultiplayer-0.5.0-Friends-Mods-Setup', 'BetterMultiplayer-0.4.0-Friends-Mods-Setup', 'BetterMultiplayer-0.3.0-preview-J511-Friends-Mods-Setup') {
         $stock = Join-Path $game 'isaac-ng.bettermultiplayer-original.exe'
     }
 }
