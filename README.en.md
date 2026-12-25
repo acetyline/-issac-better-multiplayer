@@ -1,10 +1,10 @@
-# Better Multiplayer 0.5.5
+# Better Multiplayer 0.5.6
 
 [简体中文](README.md) · English
 
-[Windows installer](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.5/BetterMultiplayer-0.5.5-Friends-Mods-Setup.exe) · [Portable ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.5/BetterMultiplayer-0.5.5-Friends-Mods.zip) · [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=english)
+[Windows installer](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.6/BetterMultiplayer-0.5.6-Friends-Mods-Setup.exe) · [Portable ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.6/BetterMultiplayer-0.5.6-Friends-Mods.zip) · [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=english)
 
-The host and all guests should install **0.5.5** and use the same game version. Supports The Binding of Isaac: Repentance+ for Windows on Steam, builds 1.9.7.19.J511, 1.9.7.20.J514 and 1.9.7.21.J522.
+The host and all guests should install **0.5.6** and use the same game version. Supports The Binding of Isaac: Repentance+ for Windows on Steam, builds 1.9.7.19.J511, 1.9.7.20.J514, 1.9.7.21.J522 and 1.9.7.22.J527.
 
 ## Install and play
 
@@ -25,6 +25,10 @@ Enable the [Workshop companion](https://steamcommunity.com/sharedfiles/filedetai
 To restore the original launcher, close the game and run `BetterMultiplayer-Uninstall.exe` in the game folder.
 
 [Player guide in Chinese](transport/README-FriendsMods.md) · [Build guide in Chinese](BUILD.md) · [Original GoodTrip](https://steamcommunity.com/sharedfiles/filedetails/?id=1630477831) · Feedback via QQ group 1137540529
+
+## Changes in 0.5.6
+
+- Added support for Repentance+ 1.9.7.22.J527.
 
 ## Changes in 0.5.5
 

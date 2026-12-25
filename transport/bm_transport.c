@@ -324,10 +324,11 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
         case 0x6b01d5e1: bm_game_build = BM_J511; break;
         case 0x6b0775bf: bm_game_build = BM_J514; break;
         case 0x6b2c6ab9: bm_game_build = BM_J522; break;
+        case 0x6b2e00d5: bm_game_build = BM_J527; break;
         default: return FALSE;
         }
-        report(bm_runtime_install() ? "0.5.5 device and window guards ready.\r\n" :
-                                      "0.5.5 runtime guard signature mismatch.\r\n");
+        report(bm_runtime_install() ? "0.5.6 device and window guards ready.\r\n" :
+                                      "0.5.6 runtime guard signature mismatch.\r\n");
         settings_ready = bm_settings_install(bm_friends_only());
         report(settings_ready ? "Session options hooks ready.\r\n" : "Session options hooks unavailable.\r\n");
         if (modsync_enabled())

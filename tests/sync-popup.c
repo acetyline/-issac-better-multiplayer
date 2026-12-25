@@ -5,7 +5,7 @@
     if (!(condition)) { fprintf(stderr, "Line %d: %s\n", __LINE__, #condition); exit(1); } \
 } while (0)
 
-BmGameBuild bm_game_build = BM_J522;
+BmGameBuild bm_game_build = BM_J527;
 bool bm_friends_mark_synced(uint64_t room) { return room == 42; }
 bool bm_friends_recovery_room(uint64_t room, uint64_t owner) { return room == 42 && owner == 7; }
 bool bm_goodtrip_ready(void) { return true; }

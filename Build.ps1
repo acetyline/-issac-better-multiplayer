@@ -53,9 +53,9 @@ if ($GameDirectory) {
 }
 
 $archiveName = if ($FriendsOnly) {
-    'BetterMultiplayer-0.5.5-Friends-Mods.zip'
+    'BetterMultiplayer-0.5.6-Friends-Mods.zip'
 } else {
-    'BetterMultiplayer-0.5.5.zip'
+    'BetterMultiplayer-0.5.6.zip'
 }
 $archive = Join-Path (Split-Path -Parent $output) $archiveName
 $temporary = "$archive.$([guid]::NewGuid().ToString('N'))"

@@ -1,10 +1,10 @@
-# Better Multiplayer 0.5.5
+# Better Multiplayer 0.5.6
 
 简体中文 · [English](README.en.md)
 
-[安装版 EXE](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.5/BetterMultiplayer-0.5.5-Friends-Mods-Setup.exe) · [便携版 ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.5/BetterMultiplayer-0.5.5-Friends-Mods.zip) · [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=schinese)
+[安装版 EXE](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.6/BetterMultiplayer-0.5.6-Friends-Mods-Setup.exe) · [便携版 ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.6/BetterMultiplayer-0.5.6-Friends-Mods.zip) · [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=schinese)
 
-房主和客机请一起升级到 **0.5.5**，并使用相同的游戏版本。支持 Windows Steam 版《以撒的结合：忏悔+》1.9.7.19.J511、1.9.7.20.J514 和 1.9.7.21.J522。
+房主和客机请一起升级到 **0.5.6**，并使用相同的游戏版本。支持 Windows Steam 版《以撒的结合：忏悔+》1.9.7.19.J511、1.9.7.20.J514、1.9.7.21.J522 和 1.9.7.22.J527。
 
 ## 安装与联机
 
@@ -25,6 +25,10 @@
 退出游戏后，运行游戏目录中的 `BetterMultiplayer-Uninstall.exe` 可恢复原版启动入口。
 
 [好友版说明](transport/README-FriendsMods.md) · [构建说明](BUILD.md) · [GoodTrip 原作](https://steamcommunity.com/sharedfiles/filedetails/?id=1630477831) · 反馈 QQ 群 1137540529
+
+## 0.5.6 更新日志
+
+- 适配《忏悔+》1.9.7.22.J527。
 
 ## 0.5.5 更新日志
 

@@ -118,7 +118,7 @@ gt:step()
 gt:render_cursor()
 assert(steps == 1 and cursors == 1)
 local old_steps, old_cursors = steps, cursors
-for _, build in ipairs({511, 514, 522}) do
+for _, build in ipairs({511, 514, 522, 527}) do
     local pad = build >= 514 and 4 or 3
     local function read(_, slot)
         assert(slot == -2 and build == 511 or slot >= 0 and slot <= pad)

@@ -12,12 +12,14 @@
 
 ## 回归测试
 
-在仓库根目录运行设备断连、窗口切换、失步恢复和联机输入测试。
+在仓库根目录运行房间版本匹配、设备断连、窗口切换、失步恢复和联机输入测试。
 
 ```powershell
 $zig = 'C:\Tools\zig-x86_64-windows-0.15.2\zig.exe'
 & $zig cc -target x86-windows-gnu -std=gnu23 -O2 -Wall -Wextra -Werror tests/stability.c -o "$env:TEMP\bm-stability.exe"
 if ($LASTEXITCODE -eq 0) { & "$env:TEMP\bm-stability.exe" }
+& $zig cc -target x86-windows-gnu -std=gnu23 -O2 -Wall -Wextra -Werror tests/lobby-builds.c -o "$env:TEMP\bm-lobby-builds.exe"
+if ($LASTEXITCODE -eq 0) { & "$env:TEMP\bm-lobby-builds.exe" }
 ```
 
 在仓库根目录运行 `lua tests/minimap.lua` 可验证地图键、显示模式和快传权限。测试使用 Lua 5.3。
@@ -35,4 +37,4 @@ if ($LASTEXITCODE -eq 0) { & "$env:TEMP\bm-popup.exe" }
 
 ## 发布
 
-0.5.5 的安装版和便携版位于 `dist/Friends-Only/`。GitHub Release 使用标签 `v0.5.5`，工坊版将同一份安装程序打包到 `installer.zip`。
+0.5.6 的安装版和便携版位于 `dist/Friends-Only/`。GitHub Release 使用标签 `v0.5.6`，工坊版将同一份安装程序打包到 `installer.zip`。

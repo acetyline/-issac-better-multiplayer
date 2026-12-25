@@ -191,8 +191,12 @@ static void test_input(void)
 int main(void)
 {
     test_mod_priority();
-    test_disconnect();
-    test_input();
+    for (int build = BM_J511; build < BM_BUILD_COUNT; ++build) {
+        bm_game_build = (BmGameBuild)build;
+        resizes = focuses = input_count = 0;
+        test_disconnect();
+        test_input();
+    }
     puts("Mod settings, device, window, recovery and lockstep tests passed.");
     return 0;
 }

@@ -1,6 +1,6 @@
-# Better Multiplayer 0.5.5 好友 Mod 预览版
+# Better Multiplayer 0.5.6 好友 Mod 预览版
 
-支持 Windows Steam 版 Repentance+ 1.9.7.19.J511、1.9.7.20.J514 和 1.9.7.21.J522。房间成员须使用相同的游戏版本和联机客户端。
+支持 Windows Steam 版 Repentance+ 1.9.7.19.J511、1.9.7.20.J514、1.9.7.21.J522 和 1.9.7.22.J527。房间成员须使用相同的游戏版本和联机客户端。
 
 ## 启动
 
@@ -56,6 +56,6 @@ TimeMachine [Fixed] 与 Range fix for Bones & Sword 会同步三个存档槽中�
 
 退出游戏，双击游戏目录中的 **BetterMultiplayer-Uninstall.exe** 并确认。Steam 恢复启动原版游戏。
 
-联机记录位于 `%LOCALAPPDATA%\BetterMultiplayer\Friends-Mods` 中对应安装目录的 `Native-P2P\J522-Friends\transport.log`。其他版本使用对应的 J514 或 J511 目录。
+联机记录位于 `%LOCALAPPDATA%\BetterMultiplayer\Friends-Mods` 中对应安装目录的 `Native-P2P\J527-Friends\transport.log`。其他版本使用对应的 J522、J514 或 J511 目录。
 
 联机挑战 45 时，在游戏存档目录的 `log.txt` 搜索 `[BM challenge45]` 可查看抽取和基座生成时的道具编号、房间种子和事件种子。

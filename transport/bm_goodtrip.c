@@ -8,15 +8,15 @@
 
 #include "bm_goodtrip.h"
 
-#define PACK_ACTION BM_GAME_RVA(0x50ebf2, 0x50f0e2, 0x5155e2)
-#define UNPACK_ACTION BM_GAME_RVA(0x523563, 0x523a73, 0x52a053)
-#define NATIVE_ACTION BM_GAME_RVA(0x50ee10, 0x50f300, 0x515800)
-#define SCRIPT_CALL BM_GAME_RVA(0x47851b, 0x47867b, 0x47edcb)
-#define LUA_PCALL_IMPORT BM_GAME_RVA(0x73a43c, 0x73b43c, 0x74343c)
-#define LUA_UNREF_IMPORT BM_GAME_RVA(0x73a380, 0x73b380, 0x743380)
-#define LUA_CLOSE_IMPORT BM_GAME_RVA(0x73a3a0, 0x73b3a0, 0x7433a0)
-#define SCRIPT_PATH BM_GAME_RVA(0x85d350, 0x85e350, 0x867470)
-#define PROFILE_STEAM_ID BM_GAME_RVA(0x63d410, 0x63daa0, 0x645690)
+#define PACK_ACTION BM_GAME_RVA(0x50ebf2, 0x50f0e2, 0x5155e2, 0x5157b2)
+#define UNPACK_ACTION BM_GAME_RVA(0x523563, 0x523a73, 0x52a053, 0x52a243)
+#define NATIVE_ACTION BM_GAME_RVA(0x50ee10, 0x50f300, 0x515800, 0x5159d0)
+#define SCRIPT_CALL BM_GAME_RVA(0x47851b, 0x47867b, 0x47edcb, 0x47f00b)
+#define LUA_PCALL_IMPORT BM_GAME_RVA(0x73a43c, 0x73b43c, 0x74343c, 0x74343c)
+#define LUA_UNREF_IMPORT BM_GAME_RVA(0x73a380, 0x73b380, 0x743380, 0x743380)
+#define LUA_CLOSE_IMPORT BM_GAME_RVA(0x73a3a0, 0x73b3a0, 0x7433a0, 0x7433a0)
+#define SCRIPT_PATH BM_GAME_RVA(0x85d350, 0x85e350, 0x867470, 0x867470)
+#define PROFILE_STEAM_ID BM_GAME_RVA(0x63d410, 0x63daa0, 0x645690, 0x645890)
 
 enum {
     DEVICE_PROFILE = 0x370, DEVICE_PRESSED = 0x30,
@@ -997,11 +997,11 @@ bool bm_goodtrip_install(int (*room_role)(void), uint64_t (*room_owner)(void), v
     if (pe->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
         pe->OptionalHeader.SizeOfImage < BM_APP_OBJECT + sizeof(void *) ||
         !calls_action(image, PACK_ACTION) || !calls_action(image, UNPACK_ACTION) ||
-        memcmp(image + BM_GAME_RVA(0x50ea35, 0x50ef25, 0x515425), "\x0f\xb6\x46\x0f", 4) || // Serialize the whole control byte.
-        memcmp(image + BM_GAME_RVA(0x50eb55, 0x50f045, 0x515545), "\x88\x47\x0f", 3) ||     // Deserialize the whole control byte.
-        memcmp(image + BM_GAME_RVA(0x523622, 0x523b32, 0x52a112), "\xf6\x41\x0f\x02", 4) || // Read native control bit 1.
-        memcmp(image + BM_GAME_RVA(0x523688, 0x523b98, 0x52a178), "\x0f\xbe\x41\x0f", 4) ||
-        memcmp(image + BM_GAME_RVA(0x523694, 0x523ba4, 0x52a184), "\x83\xe0\x01", 3))      // Read native control bit 0.
+        memcmp(image + BM_GAME_RVA(0x50ea35, 0x50ef25, 0x515425, 0x5155f5), "\x0f\xb6\x46\x0f", 4) || // Serialize the whole control byte.
+        memcmp(image + BM_GAME_RVA(0x50eb55, 0x50f045, 0x515545, 0x515715), "\x88\x47\x0f", 3) ||     // Deserialize the whole control byte.
+        memcmp(image + BM_GAME_RVA(0x523622, 0x523b32, 0x52a112, 0x52a302), "\xf6\x41\x0f\x02", 4) || // Read native control bit 1.
+        memcmp(image + BM_GAME_RVA(0x523688, 0x523b98, 0x52a178, 0x52a368), "\x0f\xbe\x41\x0f", 4) ||
+        memcmp(image + BM_GAME_RVA(0x523694, 0x523ba4, 0x52a184, 0x52a374), "\x83\xe0\x01", 3))      // Read native control bit 0.
         return false;
 
     uint8_t *pcall = image + SCRIPT_CALL;

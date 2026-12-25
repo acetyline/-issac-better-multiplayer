@@ -62,7 +62,7 @@ $game = [IO.Path]::GetFullPath($GameDirectory)
 $stock = if ($OriginalExecutable) { [IO.Path]::GetFullPath($OriginalExecutable) } else { Join-Path $game 'isaac-ng.exe' }
 if (!$OriginalExecutable -and $FriendsOnly -and [IO.File]::Exists($stock)) {
     $entry = try { [Reflection.AssemblyName]::GetAssemblyName($stock).Name } catch [BadImageFormatException] { $null }
-    if ($entry -in 'BetterMultiplayer-0.5.5-Friends-Mods-Setup', 'BetterMultiplayer-0.5.4-Friends-Mods-Setup', 'BetterMultiplayer-0.5.3-Friends-Mods-Setup', 'BetterMultiplayer-0.5.2-Friends-Mods-Setup', 'BetterMultiplayer-0.5.1-Friends-Mods-Setup', 'BetterMultiplayer-0.5.0-Friends-Mods-Setup', 'BetterMultiplayer-0.4.0-Friends-Mods-Setup', 'BetterMultiplayer-0.3.0-preview-J511-Friends-Mods-Setup') {
+    if ($entry -in 'BetterMultiplayer-0.5.6-Friends-Mods-Setup', 'BetterMultiplayer-0.5.5-Friends-Mods-Setup', 'BetterMultiplayer-0.5.4-Friends-Mods-Setup', 'BetterMultiplayer-0.5.3-Friends-Mods-Setup', 'BetterMultiplayer-0.5.2-Friends-Mods-Setup', 'BetterMultiplayer-0.5.1-Friends-Mods-Setup', 'BetterMultiplayer-0.5.0-Friends-Mods-Setup', 'BetterMultiplayer-0.4.0-Friends-Mods-Setup', 'BetterMultiplayer-0.3.0-preview-J511-Friends-Mods-Setup') {
         $stock = Join-Path $game 'isaac-ng.bettermultiplayer-original.exe'
     }
 }
@@ -257,14 +257,21 @@ function Wait-ModSyncGame {
 
 $isJ514 = Test-BinaryVersion $bytes 9539592 0x140 0x6B0775BF
 $isJ522 = Test-BinaryVersion $bytes 9581064 0x148 0x6B2C6AB9
-if ((!$isJ522 -and !$isJ514 -and !(Test-BinaryVersion $bytes 9537032 0x140 0x6B01D5E1)) -or
+$isJ527 = Test-BinaryVersion $bytes 9581064 0x148 0x6B2E00D5
+if ((!$isJ527 -and !$isJ522 -and !$isJ514 -and !(Test-BinaryVersion $bytes 9537032 0x140 0x6B01D5E1)) -or
     !(Test-BinaryVersion $steamBytes 266336 0x108 0x672A8EF8)) {
-    throw '当前启动配置适用于 Windows Steam 版 Repentance+ 1.9.7.19.J511、1.9.7.20.J514 和 1.9.7.21.J522。'
+    throw '当前启动配置适用于 Windows Steam 版 Repentance+ 1.9.7.19.J511、1.9.7.20.J514、1.9.7.21.J522 和 1.9.7.22.J527。'
 }
-$gameBuild = if ($isJ522) { 'J522' } elseif ($isJ514) { 'J514' } else { 'J511' }
+$gameBuild = if ($isJ527) { 'J527' } elseif ($isJ522) { 'J522' } elseif ($isJ514) { 'J514' } else { 'J511' }
 if (!(Test-Path -LiteralPath $TransportDll -PathType Leaf)) { throw '请使用含 bm_steam.dll 的安装包。' }
 
-function Get-BuildRva([uint32] $J511, [uint32] $J514, [uint32] $J522) {
+function Test-GameCall([uint32] $Site, [uint32] $Target) {
+    $offset = Get-Offset $Site
+    return $bytes[$offset] -eq 0xE8 -and $Site + 5 + [BitConverter]::ToInt32($bytes, $offset + 1) -eq $Target
+}
+
+function Get-BuildRva([uint32] $J511, [uint32] $J514, [uint32] $J522, [uint32] $J527) {
+    if ($isJ527) { return $J527 }
     if ($isJ522) { return $J522 }
     if ($isJ514) { return $J514 }
     return $J511
@@ -310,7 +317,7 @@ $gameBootstrap = $null
 $hasChineseMod = $false
 if ($FriendsOnly) {
     # The Chinese patch (cn_rep+_3568677664) changes the user profile loader name in place.
-    $bootstrapOffset = Get-Offset (Get-BuildRva 0x7A1694 0x7A2754 0x7ab040)
+    $bootstrapOffset = Get-Offset (Get-BuildRva 0x7A1694 0x7A2754 0x7ab040 0x7ab020)
     $bootstrapName = $ascii.GetString($bytes, $bootstrapOffset, 8)
     $bootstrapCandidate = Join-Path $game 'bootstp.dll'
     foreach ($name in 'cn_rep+_3568677664', 'rgon_cn_rep+_3630337418') {
@@ -336,13 +343,14 @@ if ($FriendsOnly) {
     } else { throw "请核对 $gameBuild 语言补丁入口。" }
 
     # 本地 Mod 提示与重启提示转到联机准备检查的正常返回。
-    $modsPrompt = Get-Offset (Get-BuildRva 0x521108 0x521618 0x527bf8)
-    $restartPrompt = Get-Offset (Get-BuildRva 0x521112 0x521622 0x527c02)
+    $modsPrompt = Get-Offset (Get-BuildRva 0x521108 0x521618 0x527bf8 0x527dd8)
+    $restartPrompt = Get-Offset (Get-BuildRva 0x521112 0x521622 0x527c02 0x527de2)
+    $rebuild = Get-BuildRva 0x5165b0 0x516aa0 0x51cfa0 0x51d190
     if ([BitConverter]::ToUInt16($bytes, $modsPrompt) -ne 0x2A74 -or
         [BitConverter]::ToUInt16($bytes, $restartPrompt) -ne 0x1274 -or
-        [BitConverter]::ToUInt32($bytes, (Get-Offset (Get-BuildRva 0x50961F 0x509B0F 0x51000f))) -ne (Get-BuildRva 0x020A5CE8 0x020A7CE8 0x20b5ce8) -or
-        [BitConverter]::ToUInt32($bytes, (Get-Offset (Get-BuildRva 0x5098DA 0x509DCA 0x5102ca))) -ne 0x00CCD1E8 -or
-        [BitConverter]::ToUInt32($bytes, (Get-Offset (Get-BuildRva 0x509C7A 0x50A16A 0x51066a))) -ne 0x00C931E8) {
+        !(Test-GameCall (Get-BuildRva 0x50961f 0x509b0f 0x51000f 0x5101df) (Get-BuildRva 0x52a080 0x52a590 0x530b70 0x530d60)) -or
+        !(Test-GameCall (Get-BuildRva 0x5098da 0x509dca 0x5102ca 0x51049a) $rebuild) -or
+        !(Test-GameCall (Get-BuildRva 0x509c7a 0x50a16a 0x51066a 0x51083a) $rebuild)) {
         throw "请通过 Steam 验证 Repentance+ $gameBuild 的安装文件。"
     }
     $bytes[$modsPrompt + 1] = 0x0a
@@ -350,13 +358,13 @@ if ($FriendsOnly) {
 
     $previousFriendsExecutable = [byte[]]$bytes.Clone()
     # 设置读取和游戏菜单统一使用 Steam 模式。
-    Set-GameInstruction (Get-BuildRva 0x53ABC8 0x53B0E8 0x541728) @(0x8B,0x75,0x08,0x89,0xB1,0xC0,0x00,0x00,0x00) @(0x6A,0x01,0x5E)
+    Set-GameInstruction (Get-BuildRva 0x53ABC8 0x53B0E8 0x541728 0x5418f8) @(0x8B,0x75,0x08,0x89,0xB1,0xC0,0x00,0x00,0x00) @(0x6A,0x01,0x5E)
     # 跨平台确认窗口直接返回，联机服务选择固定走 Steam。
-    Set-GameInstruction (Get-BuildRva 0x59A2FE 0x59A96E 0x5a22ee) @(0x0F,0x85,0x8F,0x00,0x00,0x00) @(0xE9,0xD8,0x00,0x00,0x00,0x90)
-    Set-GameInstruction (Get-BuildRva 0x643014 0x643684 0x64b274) @(0x74,0x45,0x80,0x0D) @(0xEB,0x45)
+    Set-GameInstruction (Get-BuildRva 0x59A2FE 0x59A96E 0x5a22ee 0x5a24ee) @(0x0F,0x85,0x8F,0x00,0x00,0x00) @(0xE9,0xD8,0x00,0x00,0x00,0x90)
+    Set-GameInstruction (Get-BuildRva 0x643014 0x643684 0x64b274 0x64b474) @(0x74,0x45,0x80,0x0D) @(0xEB,0x45)
     # EOS 富状态邀请入口直接返回。
-    $invite = if ($isJ522) { @(0x55,0x8B,0xEC,0x56,0x8B,0x75,0x08) } else { @(0x55,0x8B,0xEC,0x6A,0xFF,0x68) }
-    Set-GameInstruction (Get-BuildRva 0x66FE50 0x6704A0 0x678270) $invite @(0xC2,0x04,0x00)
+    $invite = if ($isJ522 -or $isJ527) { @(0x55,0x8B,0xEC,0x56,0x8B,0x75,0x08) } else { @(0x55,0x8B,0xEC,0x6A,0xFF,0x68) }
+    Set-GameInstruction (Get-BuildRva 0x66FE50 0x6704A0 0x678270 0x678400) $invite @(0xC2,0x04,0x00)
 }
 
 $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
