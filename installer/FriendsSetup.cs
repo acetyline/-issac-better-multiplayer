@@ -19,7 +19,7 @@ using Microsoft.Win32;
 internal static class Program
 {
     internal const string Title = "Better Multiplayer";
-    internal const string Version = "0.5.4";
+    internal const string Version = "0.5.5";
 
     [STAThread]
     private static void Main(string[] arguments)
@@ -139,7 +139,7 @@ internal sealed class SetupWindow : Form
         };
         var subtitle = new Label
         {
-            Text = "《以撒的结合：忏悔+》J511 / J514 好友联机", AutoSize = true, Margin = new Padding(0),
+            Text = "《以撒的结合：忏悔+》J511 / J514 / J522 好友联机", AutoSize = true, Margin = new Padding(0),
             ForeColor = Color.FromArgb(71, 84, 103)
         };
         var directoryLabel = new Label { Text = "游戏目录", AutoSize = true, Margin = new Padding(0) };
@@ -384,7 +384,8 @@ internal sealed class FriendsInstallation
                 name == "BetterMultiplayer-0.5.0-Friends-Mods-Setup" ||
                 name == "BetterMultiplayer-0.5.1-Friends-Mods-Setup" ||
                 name == "BetterMultiplayer-0.5.2-Friends-Mods-Setup" ||
-                name == "BetterMultiplayer-0.5.3-Friends-Mods-Setup";
+                name == "BetterMultiplayer-0.5.3-Friends-Mods-Setup" ||
+                name == "BetterMultiplayer-0.5.4-Friends-Mods-Setup";
         }
         catch (BadImageFormatException) { return false; }
     }

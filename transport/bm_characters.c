@@ -6,21 +6,23 @@
 
 #include "bm_characters.h"
 
-#define STOCK_CHECK BM_GAME_RVA(0x55f030, 0x55f540)
-#define STOCK_TYPE_TO_SLOT BM_GAME_RVA(0x55f0b0, 0x55f5c0)
-#define CHECK_ACHIEVEMENT BM_GAME_RVA(0x55c0c0, 0x55c5d0)
-#define STOCK_TAINTED BM_GAME_RVA(0x4f7c00, 0x4f8080)
-#define LOBBY_CHECK BM_GAME_RVA(0x4f2717, 0x4f2ba7)
-#define TOGGLE_CHECK BM_GAME_RVA(0x4f7ac2, 0x4f7f42)
-#define CYCLE BM_GAME_RVA(0x4f7b2a, 0x4f7faa)
-#define CYCLE_DONE BM_GAME_RVA(0x4f7b7d, 0x4f7ffd)
-#define CUSTOM_PAIRS BM_GAME_RVA(0x89dfdc, 0x89f0dc)
-#define APPEND_PAIR BM_GAME_RVA(0x5638f0, 0x563e10)
-#define GAME BM_GAME_RVA(0x89a094, 0x89b194)
+#define STOCK_CHECK BM_GAME_RVA(0x55f030, 0x55f540, 0x5664c0)
+#define STOCK_TYPE_TO_SLOT BM_GAME_RVA(0x55f0b0, 0x55f5c0, 0x566540)
+#define CHECK_ACHIEVEMENT BM_GAME_RVA(0x55c0c0, 0x55c5d0, 0x563560)
+#define STOCK_TAINTED BM_GAME_RVA(0x4f7c00, 0x4f8080, 0x4fe820)
+#define LOBBY_CHECK BM_GAME_RVA(0x4f2717, 0x4f2ba7, 0x4f9347)
+#define TOGGLE_CHECK BM_GAME_RVA(0x4f7ac2, 0x4f7f42, 0x4fe6e2)
+#define CYCLE BM_GAME_RVA(0x4f7b2a, 0x4f7faa, 0x4fe74a)
+#define CYCLE_DONE BM_GAME_RVA(0x4f7b7d, 0x4f7ffd, 0x4fe79d)
+#define CUSTOM_PAIRS BM_GAME_RVA(0x89dfdc, 0x89f0dc, 0x8a81dc)
+#define APPEND_PAIR BM_GAME_RVA(0x5638f0, 0x563e10, 0x56adb0)
+
+#define CONFIG_BEGIN BM_SINCE_522(0x2a948, 0x2a950)
+#define CONFIG_END (CONFIG_BEGIN + 4)
 
 enum {
     STOCK_SLOTS = 18, LAST_SLOT = 254, FIRST_CUSTOM_TYPE = 41,
-    CONFIG_BEGIN = 0x2a948, CONFIG_END = 0x2a94c, CONFIG_SIZE = 0x148,
+    CONFIG_SIZE = 0x148,
     CONFIG_NAME = 4, CONFIG_PORTRAIT = 0x4c, CONFIG_PARENT = 0x11c,
     CONFIG_ALT = 0x124, CONFIG_HIDDEN = 0x128,
     NAME_LENGTH = 16, NAME_CAPACITY = 20
@@ -53,7 +55,7 @@ static const CharacterPair *characters(unsigned *count)
 
 static const uint8_t *player_config(int type)
 {
-    const uint8_t *game = *(const uint8_t *const *)(image_base + GAME);
+    const uint8_t *game = *(const uint8_t *const *)(image_base + BM_APP_OBJECT);
     if (!game || type < 0)
         return NULL;
     const uintptr_t first = *(const uintptr_t *)(game + CONFIG_BEGIN);
@@ -69,7 +71,7 @@ bool bm_characters_prepare(void)
     CharacterPair **range = (CharacterPair **)(image_base + CUSTOM_PAIRS);
     if (range[0] != range[1])
         return true;
-    const uint8_t *game = *(const uint8_t *const *)(image_base + GAME);
+    const uint8_t *game = *(const uint8_t *const *)(image_base + BM_APP_OBJECT);
     if (!game)
         return false;
     const uint8_t *first = *(const uint8_t *const *)(game + CONFIG_BEGIN);
@@ -259,7 +261,10 @@ bool bm_characters_install(void)
     uint8_t *image = (uint8_t *)GetModuleHandleW(NULL);
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
     const IMAGE_NT_HEADERS32 *pe = (const IMAGE_NT_HEADERS32 *)(image + dos->e_lfanew);
-    const unsigned tainted_calls[] = { BM_GAME_RVA(0x4f56b0, 0x4f5b30), BM_GAME_RVA(0x4f6ca5, 0x4f7125), BM_GAME_RVA(0x4f6d56, 0x4f71d6), BM_GAME_RVA(0x4f7869, 0x4f7ce9) };
+    const unsigned tainted_calls[] = {
+        BM_GAME_RVA(0x4f56b0, 0x4f5b30, 0x4fc2d0), BM_GAME_RVA(0x4f6ca5, 0x4f7125, 0x4fd8c5),
+        BM_GAME_RVA(0x4f6d56, 0x4f71d6, 0x4fd976), BM_GAME_RVA(0x4f7869, 0x4f7ce9, 0x4fe489)
+    };
     static const uint8_t toggle[] = { 0x8d, 0x04, 0x52, 0x8d, 0x0c, 0xc5 };
     static const uint8_t cycle[] = { 0x8a, 0x7f, 0x08, 0x33, 0xf6, 0x80, 0x7f, 0x09, 0x00, 0xb9, 0x12, 0, 0, 0 };
     static const uint8_t resume[] = { 0x81, 0x7d, 0xf8, 0xe9, 0x03, 0x00, 0x00 };
@@ -307,10 +312,10 @@ bool bm_characters_install(void)
 
     stock_type_to_slot = (void *)(image + STOCK_TYPE_TO_SLOT);
     const unsigned type_to_slot_calls[] = {
-        0x269db,
-        BM_GAME_RVA(0x4f25ef, 0x4f2a7f),
-        BM_GAME_RVA(0x4f4100, 0x4f4580),
-        BM_GAME_RVA(0x521f0a, 0x52241a)
+        BM_SINCE_522(0x269db, 0x2881b),
+        BM_GAME_RVA(0x4f25ef, 0x4f2a7f, 0x4f921f),
+        BM_GAME_RVA(0x4f4100, 0x4f4580, 0x4fad20),
+        BM_GAME_RVA(0x521f0a, 0x52241a, 0x5289fa)
     };
     for (unsigned i = 0; i < sizeof(type_to_slot_calls) / sizeof(type_to_slot_calls[0]); ++i) {
         const unsigned rva = type_to_slot_calls[i];

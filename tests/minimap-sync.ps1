@@ -37,6 +37,8 @@ foreach ($root in $server, $client) {
 Copy-Item -LiteralPath $plus -Destination "$server\mods\goodtripplus_3813175350" -Recurse
 [IO.File]::WriteAllText("$server\session\host.txt", 'MiniMAPI', $utf8)
 [IO.File]::WriteAllText("$server\session\items.txt", "1978904635" + [char]9 + $map, $utf8)
+Invoke-MapSyncTest check $server
+if (Test-Path -LiteralPath "$server\$localMap") { throw 'MiniMAPI preflight wrote files' }
 Invoke-MapSyncTest apply $server
 Invoke-MapSyncTest scan $server
 $expected = [IO.File]::ReadAllLines("$server\session\local.txt")[3]
@@ -44,12 +46,21 @@ Copy-Item -LiteralPath "$server\session\local.txt" -Destination "$client\session
 [IO.File]::WriteAllLines("$client\session\items.txt", [string[]]@(
     ('1978904635' + [char]9 + $map), ('3813175350' + [char]9 + $plus)
 ), $utf8)
+Invoke-MapSyncTest check $client
+if (Test-Path -LiteralPath "$client\$localMap") { throw 'Guest preflight wrote files' }
 Invoke-MapSyncTest apply $client
 Test-MapProfiles
 foreach ($root in $server, $client) {
     [IO.File]::WriteAllText("$root\$localMap\disable.it", '')
     Invoke-MapSyncTest apply $root
     [IO.File]::WriteAllText("$root\$localMap\scripts\minimapapi\main.lua", '')
+    if ($root -eq $client) {
+        Invoke-MapSyncTest scan $root
+        Invoke-MapSyncTest plan $root
+        $plan = [IO.File]::ReadAllLines("$root\session\plan-ready.txt")
+        if ($plan[1] -ne 'install' -or $plan[2] -ne '1978904635') { throw "Map repair plan $plan" }
+    }
+    Invoke-MapSyncTest check $root
     Invoke-MapSyncTest apply $root
     Test-MapProfiles
 }

@@ -8,19 +8,17 @@
 
 #include "bm_goodtrip.h"
 
-#define PACK_ACTION BM_GAME_RVA(0x50ebf2, 0x50f0e2)
-#define UNPACK_ACTION BM_GAME_RVA(0x523563, 0x523a73)
-#define NATIVE_ACTION BM_GAME_RVA(0x50ee10, 0x50f300)
-#define SCRIPT_CALL BM_GAME_RVA(0x47851b, 0x47867b)
-#define LUA_PCALL_IMPORT BM_GAME_RVA(0x73a43c, 0x73b43c)
-#define LUA_UNREF_IMPORT BM_GAME_RVA(0x73a380, 0x73b380)
-#define LUA_CLOSE_IMPORT BM_GAME_RVA(0x73a3a0, 0x73b3a0)
-#define SCRIPT_PATH BM_GAME_RVA(0x85d350, 0x85e350)
-#define NET_STATE BM_GAME_RVA(0x89a094, 0x89b194)
-#define PROFILE_STEAM_ID BM_GAME_RVA(0x63d410, 0x63daa0)
+#define PACK_ACTION BM_GAME_RVA(0x50ebf2, 0x50f0e2, 0x5155e2)
+#define UNPACK_ACTION BM_GAME_RVA(0x523563, 0x523a73, 0x52a053)
+#define NATIVE_ACTION BM_GAME_RVA(0x50ee10, 0x50f300, 0x515800)
+#define SCRIPT_CALL BM_GAME_RVA(0x47851b, 0x47867b, 0x47edcb)
+#define LUA_PCALL_IMPORT BM_GAME_RVA(0x73a43c, 0x73b43c, 0x74343c)
+#define LUA_UNREF_IMPORT BM_GAME_RVA(0x73a380, 0x73b380, 0x743380)
+#define LUA_CLOSE_IMPORT BM_GAME_RVA(0x73a3a0, 0x73b3a0, 0x7433a0)
+#define SCRIPT_PATH BM_GAME_RVA(0x85d350, 0x85e350, 0x867470)
+#define PROFILE_STEAM_ID BM_GAME_RVA(0x63d410, 0x63daa0, 0x645690)
 
 enum {
-    NET_FRAME = 0x4b6b4, NET_ACTIVE = 0x4b6d0,
     DEVICE_PROFILE = 0x370, DEVICE_PRESSED = 0x30,
     MAP_ACTION = 13, SPARE_FLAG = 1 << 15, NO_WIRE_BIT = 255, ROLE_HOST = 1,
     NATIVE_CONTROL_BITS = 3, WIRE_START = 64, WIRE_NEXT = 32, WIRE_FRAMES = 3,
@@ -173,6 +171,7 @@ static struct {
 static unsigned arrival;
 static bool arrived, map_held;
 static ULONGLONG map_sample;
+static unsigned map_directions, map_edges;
 static const void *map_device;
 static SRWLOCK input_lock = SRWLOCK_INIT;
 
@@ -183,6 +182,7 @@ void bm_goodtrip_reset(void)
     memset(&receive, 0, sizeof(receive));
     arrived = map_held = false;
     map_sample = 0;
+    map_directions = map_edges = 0;
     map_device = NULL;
     ReleaseSRWLockExclusive(&input_lock);
 }
@@ -213,9 +213,20 @@ static int __cdecl pack_frame(unsigned action, FrameInput *frame, void *device)
     void **methods = *(void ***)device;
     bool (__thiscall *pressed)(void *, unsigned) = methods[DEVICE_PRESSED / sizeof(void *)];
     const bool held = pressed(device, MAP_ACTION);
+    // Sample movement and firing from the local device holding the map.
+    unsigned directions = 0;
+    if (held && role == ROLE_HOST) {
+        for (unsigned i = 0; i < 8; ++i)
+            if (pressed(device, i))
+                directions |= 1u << i;
+    }
     const uint64_t now = GetTickCount64();
     AcquireSRWLockExclusive(&input_lock);
     if (!map_device || map_device == device || now - map_sample >= 500) {
+        if (!held || device != map_device || now - map_sample >= 500)
+            map_directions = map_edges = 0;
+        map_edges |= directions & ~map_directions;
+        map_directions = directions;
         map_held = held;
         map_device = map_held ? device : NULL;
         map_sample = now;
@@ -315,11 +326,17 @@ static int __cdecl room_role_lua(Lua *state)
 
 static int __cdecl input_lua(Lua *state)
 {
-    AcquireSRWLockShared(&input_lock);
+    AcquireSRWLockExclusive(&input_lock);
     const bool held = map_held && GetTickCount64() - map_sample < 500;
-    ReleaseSRWLockShared(&input_lock);
+    const unsigned directions = map_directions, edges = map_edges;
+    map_edges = 0;
+    ReleaseSRWLockExclusive(&input_lock);
     lua_push_bool(state, held);
-    return 1;
+    if (!held)
+        return 1;
+    lua_push_integer(state, directions);
+    lua_push_integer(state, edges);
+    return 3;
 }
 
 static bool submit_command(unsigned command)
@@ -386,10 +403,10 @@ static int __cdecl has_goodtrip_plus_lua(Lua *state)
 static int __cdecl simulation_frame_lua(Lua *state)
 {
     const uint8_t *net = *net_state;
-    if (!net || !net[NET_ACTIVE])
+    if (!net || !net[BM_NET_ACTIVE])
         return 0;
     uint32_t frame;
-    memcpy(&frame, net + NET_FRAME, sizeof(frame));
+    memcpy(&frame, net + BM_NET_FRAME, sizeof(frame));
     lua_push_integer(state, frame);
     return 1;
 }
@@ -487,7 +504,8 @@ static bool is_goodtrip_plus_folder(const char *name, size_t length)
 static bool is_desync_guard_folder(const char *name, size_t length)
 {
     return folder_contains_ci(name, length, "3760197742") ||
-           folder_contains_ci(name, length, "desyncguard");
+           folder_contains_ci(name, length, "desyncguard") ||
+           folder_contains_ci(name, length, "desync_guard");
 }
 
 static bool is_timemachine_fixed_folder(const char *name, size_t length)
@@ -506,7 +524,7 @@ static bool goodtrip_name(const char *name, size_t length)
         if (_strnicmp(name + i, "good", 4) != 0)
             continue;
         size_t next = i + 4;
-        while (next < length && name[next] == ' ')
+        while (next < length && (name[next] == ' ' || name[next] == '_' || name[next] == '-'))
             ++next;
         if (next + 4 <= length && _strnicmp(name + next, "trip", 4) == 0)
             return true;
@@ -977,13 +995,13 @@ bool bm_goodtrip_install(int (*room_role)(void), uint64_t (*room_owner)(void), v
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
     const IMAGE_NT_HEADERS32 *pe = (const IMAGE_NT_HEADERS32 *)(image + dos->e_lfanew);
     if (pe->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
-        pe->OptionalHeader.SizeOfImage < NET_STATE + sizeof(void *) ||
+        pe->OptionalHeader.SizeOfImage < BM_APP_OBJECT + sizeof(void *) ||
         !calls_action(image, PACK_ACTION) || !calls_action(image, UNPACK_ACTION) ||
-        memcmp(image + BM_GAME_RVA(0x50ea35, 0x50ef25), "\x0f\xb6\x46\x0f", 4) || // Serialize the whole control byte.
-        memcmp(image + BM_GAME_RVA(0x50eb55, 0x50f045), "\x88\x47\x0f", 3) ||     // Deserialize the whole control byte.
-        memcmp(image + BM_GAME_RVA(0x523622, 0x523b32), "\xf6\x41\x0f\x02", 4) || // Read native control bit 1.
-        memcmp(image + BM_GAME_RVA(0x523688, 0x523b98), "\x0f\xbe\x41\x0f", 4) ||
-        memcmp(image + BM_GAME_RVA(0x523694, 0x523ba4), "\x83\xe0\x01", 3))      // Read native control bit 0.
+        memcmp(image + BM_GAME_RVA(0x50ea35, 0x50ef25, 0x515425), "\x0f\xb6\x46\x0f", 4) || // Serialize the whole control byte.
+        memcmp(image + BM_GAME_RVA(0x50eb55, 0x50f045, 0x515545), "\x88\x47\x0f", 3) ||     // Deserialize the whole control byte.
+        memcmp(image + BM_GAME_RVA(0x523622, 0x523b32, 0x52a112), "\xf6\x41\x0f\x02", 4) || // Read native control bit 1.
+        memcmp(image + BM_GAME_RVA(0x523688, 0x523b98, 0x52a178), "\x0f\xbe\x41\x0f", 4) ||
+        memcmp(image + BM_GAME_RVA(0x523694, 0x523ba4, 0x52a184), "\x83\xe0\x01", 3))      // Read native control bit 0.
         return false;
 
     uint8_t *pcall = image + SCRIPT_CALL;
@@ -1004,7 +1022,7 @@ bool bm_goodtrip_install(int (*room_role)(void), uint64_t (*room_owner)(void), v
         friend_room_role = room_role;
         friend_room_owner = room_owner;
         script_path = image + SCRIPT_PATH;
-        net_state = (const uint8_t *const *)(image + NET_STATE);
+        net_state = (const uint8_t *const *)(image + BM_APP_OBJECT);
         stock_pcall = (void *)(image + LUA_PCALL_IMPORT);
         report = reporter;
         for (unsigned i = 0; i < count; ++i) {

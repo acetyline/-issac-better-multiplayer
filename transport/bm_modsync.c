@@ -13,13 +13,13 @@
 
 #define MINIMAP_ID 1978904635ULL
 #define GOODTRIP_PLUS_ID 3813175350ULL
-#define START1 BM_GAME_RVA(0x4f4f97, 0x4f5417)
-#define START2 BM_GAME_RVA(0x4f50b4, 0x4f5534)
-#define START_NATIVE BM_GAME_RVA(0x4f8850, 0x4f8cd0)
+#define START1 BM_GAME_RVA(0x4f4f97, 0x4f5417, 0x4fbbb7)
+#define START2 BM_GAME_RVA(0x4f50b4, 0x4f5534, 0x4fbcd4)
+#define START_NATIVE BM_GAME_RVA(0x4f8850, 0x4f8cd0, 0x4ff470)
 enum {
     MAX_MANIFEST = BM_MODSYNC_MAX_PACKET - 8, MAX_ITEMS = 256,
     SUBSCRIBED = 1, INSTALLED = 4, NEEDS_UPDATE = 8, DOWNLOADING = 16, PENDING = 32,
-    SYNC_TIMEOUT = 600000, PREVIEW_PAGE_SIZE = 4, PREVIEW_LABEL_SIZE = 92
+    SYNC_TIMEOUT = 600000, PREVIEW_PAGE_SIZE = 2, PREVIEW_LABEL_SIZE = 64
 };
 
 static WCHAR folder[1024];
@@ -34,12 +34,16 @@ static void (__thiscall *native_start)(void *);
 static uint64_t room_id, room_owner, local_user, next_poll, deadline, rejoin_room, rejoin_host, rejoin_delay;
 static bool ready, failed, sent_scan, apply_requested;
 static char scan_request[64];
-static bool preview_ready, apply_approved;
+static bool preview_ready, apply_approved, plan_requested, checking, map_restarted;
+static uint64_t applied_room, applied_owner, sources[MAX_ITEMS];
+static size_t source_count;
+static const char *local_prompt;
 static unsigned preview_count, preview_page;
 static char preview_labels[MAX_ITEMS][PREVIEW_LABEL_SIZE], preview_title[64];
 static uint64_t requested[MAX_ITEMS];
 static size_t request_count;
 static char host_data[MAX_MANIFEST + 1], local_data[MAX_MANIFEST + 1], installed_data[MAX_MANIFEST + 1];
+static char applied_data[MAX_MANIFEST + 1];
 static HWND status_window;
 static WCHAR old_title[256];
 
@@ -178,8 +182,11 @@ void bm_modsync_init(HMODULE steam, bool (*start_ready)(void), BmModSyncSend sen
         return;
     unsigned long long lobby, host;
     if (sscanf(reconnect, "%llu %llu", &lobby, &host) == 2) {
-        rejoin_room = lobby;
-        rejoin_host = host;
+        map_restarted = !lobby && !host;
+        applied_room = rejoin_room = lobby;
+        applied_owner = rejoin_host = host;
+        if (lobby && !read_file(L"applied.txt", applied_data, sizeof(applied_data)))
+            applied_data[0] = 0;
         rejoin_delay = GetTickCount64() + 4000;
     }
 }
@@ -216,6 +223,7 @@ static void mark_ready(uint64_t room)
         return;
     }
     ready = true;
+    map_restarted = false;
     status(NULL);
 }
 
@@ -332,12 +340,12 @@ static bool prepare_preview(const uint64_t *ids, size_t count)
             if ((unsigned char)names[j] < 32 || names[j] == 127)
                 return false;
 
-        if (!installed_locally(ids[i]) && workshop_pending(item_state(ugc, ids[i]))) {
-            size_t shown = length < 56 ? length : 56;
+        if (includes(sources, source_count, ids[i]) && workshop_pending(item_state(ugc, ids[i]))) {
+            size_t shown = length < 32 ? length : 32;
             while (shown < length && ((unsigned char)names[shown] & 0xc0) == 0x80)
                 --shown;
-            snprintf(preview_labels[preview_count], PREVIEW_LABEL_SIZE, "%.*s%s [%llu]",
-                     (int)shown, names, shown < length ? "..." : "", (unsigned long long)ids[i]);
+            snprintf(preview_labels[preview_count], PREVIEW_LABEL_SIZE, "[%llu] %.*s%s",
+                     (unsigned long long)ids[i], (int)shown, names, shown < length ? "..." : "");
             ++preview_count;
         }
         names = next == end ? end : next + 1;
@@ -368,24 +376,21 @@ static bool confirm_apply(bool repair_map)
         }
     }
 
-    const char *lines[PREVIEW_PAGE_SIZE + 1];
+    const char *lines[PREVIEW_PAGE_SIZE];
     unsigned count = 0;
+    const char *title = local_prompt;
     if (repair_map) {
-        snprintf(preview_title, sizeof(preview_title), "MiniMAPI dependency");
-        lines[count++] = installed_locally(MINIMAP_ID) ? "Enable MiniMAPI for GoodTripPlus?" :
-                                                        "Install MiniMAPI [1978904635] from the Workshop?";
-        lines[count++] = "After restart, create a new room.";
+        title = installed_locally(MINIMAP_ID) ? "Enable MiniMAPI and restart?" : "Install MiniMAPI and restart?";
     } else if (preview_count) {
-        snprintf(preview_title, sizeof(preview_title), "Workshop Mods to download (%u/%u)", preview_page + 1, pages);
+        snprintf(preview_title, sizeof(preview_title), preview_page + 1 < pages ?
+                 "Downloads (%u/%u) - next?" : "Download and restart (%u/%u)?", preview_page + 1, pages);
+        title = preview_title;
         for (unsigned start = preview_page * PREVIEW_PAGE_SIZE;
              count < PREVIEW_PAGE_SIZE && start + count < preview_count; ++count)
             lines[count] = preview_labels[start + count];
-    } else {
-        snprintf(preview_title, sizeof(preview_title), "Sync the host's Mods");
-        lines[count++] = "No Workshop downloads are needed.";
     }
-    lines[count++] = preview_page + 1 < pages ? "Show the next page?" : "Proceed and restart when ready?";
-    bm_sync_popup_show(preview_title, lines, count);
+    if (!title || !bm_sync_popup_show(title, lines, count))
+        sync_error("popup", L"Better Multiplayer – 请检查同步窗口后重新进房");
     return false;
 }
 
@@ -409,6 +414,10 @@ static void prepare_host(uint64_t room)
         mark_ready(room);
         return;
     }
+    if (map_restarted) {
+        sync_error("minimapi", L"Better Multiplayer – 请检查 MiniMAPI 的安装和启用状态");
+        return;
+    }
     if (!confirm_apply(true))
         return;
 
@@ -428,9 +437,74 @@ static void prepare_host(uint64_t room)
             return;
         snprintf(item, sizeof(item), "1978904635\t%s\n", path);
     }
-    // A restarted host creates a fresh lobby. Zero skips guest rejoin.
-    apply_requested = write_file(L"items.txt", item) && write_file(L"host.txt", "MiniMAPI") &&
-                      write_file(L"apply.txt", "0 0");
+    checking = write_file(L"items.txt", item) && write_file(L"host.txt", "MiniMAPI") &&
+               write_file(L"check.txt", scan_request);
+}
+
+// Workshop labels can differ across languages. The final line holds the profile.
+static bool same_profile(const char *a, const char *b)
+{
+    const char *left = strrchr(a, '\n');
+    const char *right = strrchr(b, '\n');
+    return left && right && left[1] && strcmp(left, right) == 0;
+}
+
+static bool read_guest_plan(uint64_t room, uint64_t owner)
+{
+    if (!plan_requested) {
+        plan_requested = write_file(L"host.txt", host_data) && write_file(L"plan.txt", scan_request);
+        return false;
+    }
+    char plan[128 + MAX_ITEMS * 21];
+    if (!read_file(L"plan-ready.txt", plan, sizeof(plan)))
+        return false;
+    if (plan[0] == '!' && strcmp(plan + 1, scan_request) == 0) {
+        sync_error("plan", L"Better Multiplayer – 请核对本地 Mod 和版本，详见 transport.log");
+        return false;
+    }
+    const size_t length = strlen(scan_request);
+    if (strncmp(plan, scan_request, length) || plan[length] != '\n')
+        return false;
+    char *reason = plan + length + 1;
+    char *ids = strchr(reason, '\n');
+    if (!ids)
+        return false;
+    *ids++ = 0;
+    source_count = read_ids(ids, sources);
+    uint64_t required[MAX_ITEMS];
+    size_t count = read_ids(host_data + 4, required);
+    if (source_count > count || count > MAX_ITEMS)
+        goto invalid;
+    for (size_t i = 0; i < source_count; ++i)
+        if (!includes(required, count, sources[i]))
+            goto invalid;
+    if (!strcmp(reason, "ready") && !source_count) {
+        mark_ready(room);
+        return false;
+    }
+    if (room == applied_room && owner == applied_owner &&
+        (!applied_data[0] || same_profile(applied_data, host_data))) {
+        sync_error("rejoin", L"Better Multiplayer – 重启后配置仍有差异，详见 transport.log");
+        return false;
+    }
+    if (!strcmp(reason, "install") && source_count)
+        local_prompt = "Apply cached mods and restart?";
+    else if (!strcmp(reason, "list"))
+        local_prompt = "Sync mod list and restart?";
+    else if (!strcmp(reason, "settings"))
+        local_prompt = "Sync settings and restart?";
+    else if (!strcmp(reason, "enable"))
+        local_prompt = "Enable mods and restart?";
+    else if (!strcmp(reason, "disable"))
+        local_prompt = "Disable mods and restart?";
+    else
+        goto invalid;
+
+    if (prepare_preview(required, count))
+        return true;
+invalid:
+    sync_error("manifest", L"Better Multiplayer – 请房主检查 Mod 清单后重新建房");
+    return false;
 }
 
 static void prepare_guest(uint64_t room, uint64_t owner)
@@ -439,32 +513,21 @@ static void prepare_guest(uint64_t room, uint64_t owner)
         send_sync(owner, &room, sizeof(room));
         return;
     }
-    // Compare the canonical profile independently of localized preview labels.
-    const char *local_payload = strrchr(local_data, '\n');
-    const char *host_payload = strrchr(host_data, '\n');
-    if (local_payload && host_payload && strcmp(local_payload, host_payload) == 0) {
+    if (same_profile(local_data, host_data)) {
         bm_sync_popup_dismiss();
         mark_ready(room);
         return;
     }
-    uint64_t required[MAX_ITEMS];
-    size_t count = read_ids(host_data + 4, required);
-    if (!read_file(L"installed.txt", installed_data, sizeof(installed_data)))
-        installed_data[0] = 0;
-    if (count > MAX_ITEMS || (!preview_ready && !prepare_preview(required, count))) {
-        sync_error("manifest", L"Better Multiplayer – 请房主检查 Mod 清单后重新建房");
+    if (!preview_ready && !read_guest_plan(room, owner))
         return;
-    }
     preview_ready = true;
     if (!confirm_apply(false))
         return;
 
     bool waiting = false;
-    for (size_t i = 0; i < count; ++i) {
-        uint64_t id = required[i];
+    for (size_t i = 0; i < source_count; ++i) {
+        uint64_t id = sources[i];
         uint32_t state = item_state(ugc, id);
-        if (installed_locally(id) && !(state & SUBSCRIBED))
-            continue;
         if (!(state & SUBSCRIBED) && !includes(requested, request_count, id) &&
             request_count < MAX_ITEMS && subscribe_item(ugc, id))
             requested[request_count++] = id;
@@ -479,20 +542,36 @@ static void prepare_guest(uint64_t room, uint64_t owner)
     if (!items)
         return;
     bool complete = true;
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < source_count; ++i) {
         uint64_t length;
         uint32_t stamp;
         char path[4096];
-        if (item_path(ugc, required[i], &length, path, sizeof(path), &stamp))
-            complete &= fprintf(items, "%llu\t%s\n", (unsigned long long)required[i], path) > 0;
-        else if (!installed_locally(required[i]))
+        if (item_path(ugc, sources[i], &length, path, sizeof(path), &stamp))
+            complete &= fprintf(items, "%llu\t%s\n", (unsigned long long)sources[i], path) > 0;
+        else
             complete = false;
     }
-    if (fclose(items) != 0 || !complete || !write_file(L"host.txt", host_data))
+    if (fclose(items) != 0 || !complete)
         return;
-    char route[48];
-    snprintf(route, sizeof(route), "%llu %llu", (unsigned long long)room, (unsigned long long)owner);
-    status(L"Better Multiplayer – 正在应用房主的 Mod");
+    checking = write_file(L"check.txt", scan_request);
+}
+
+static void finish_check(uint64_t room, uint64_t owner)
+{
+    char response[sizeof(scan_request) + 1];
+    if (!read_file(L"check-ready.txt", response, sizeof(response)))
+        return;
+    if (response[0] == '!' && !strcmp(response + 1, scan_request)) {
+        sync_error("check", L"Better Multiplayer – 请核对工坊版本和本地配置，详见 transport.log");
+        return;
+    }
+    if (strcmp(response, scan_request))
+        return;
+
+    char route[48] = "0 0";
+    if (owner != local_user)
+        snprintf(route, sizeof(route), "%llu %llu", (unsigned long long)room, (unsigned long long)owner);
+    status(L"Better Multiplayer – 正在应用 Mod");
     apply_requested = write_file(L"apply.txt", route);
 }
 
@@ -505,13 +584,18 @@ void bm_modsync_tick(uint64_t room, uint64_t local, uint64_t owner)
         bm_sync_popup_dismiss();
         if (failed)
             write_file(L"error.txt", "");
+        // Steam can briefly report an empty lobby while membership refreshes.
+        if (room && owner)
+            rejoin_room = 0;
         room_id = room;
         room_owner = owner;
         local_user = local;
         host_data[0] = 0;
         scan_request[0] = 0;
         ready = failed = sent_scan = apply_requested = false;
-        preview_ready = apply_approved = false;
+        preview_ready = apply_approved = plan_requested = checking = false;
+        source_count = 0;
+        local_prompt = NULL;
         preview_page = preview_count = 0;
         next_poll = 0;
         deadline = now + SYNC_TIMEOUT;
@@ -525,6 +609,10 @@ void bm_modsync_tick(uint64_t room, uint64_t local, uint64_t owner)
         deadline = now + SYNC_TIMEOUT;
     if (now >= deadline) {
         sync_error("timeout", L"Better Multiplayer – 同步超时，请检查工坊下载后重新进房");
+        return;
+    }
+    if (checking) {
+        finish_check(room, owner);
         return;
     }
     if (!read_local_profile(room))

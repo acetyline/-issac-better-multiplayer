@@ -16,8 +16,8 @@ internal sealed class FriendsLauncher
     internal const string ProcessName = "isaac-ng.bettermultiplayer-p2p-mods";
     private static readonly string[] LinkedDirectories = { "resources", "mods", "data", "tools" };
     private static readonly string[] SessionFiles = {
-        "local.txt", "installed.txt", "blocked-mods.txt", "scan.txt", "scan-ready.txt",
-        "host.txt", "items.txt", "apply.txt", "error.txt", "update.tmp"
+        "local.txt", "applied.txt", "installed.txt", "blocked-mods.txt", "scan.txt", "scan-ready.txt",
+        "host.txt", "plan.txt", "plan-ready.txt", "check.txt", "check-ready.txt", "items.txt", "apply.txt", "error.txt", "update.tmp"
     };
     private static readonly Regex ScanRequest = new Regex(@"^[0-9]{1,20} ([01]) [0-9]{1,20}$");
     private static readonly Regex JoinRoute = new Regex(@"^[0-9]{1,20} [0-9]{1,20}$");
@@ -105,13 +105,15 @@ internal sealed class FriendsLauncher
             throw new FileNotFoundException("找不到 Mod 同步组件，请重新安装 Better Multiplayer。");
 
         string gameArguments = arguments == null ? "" : String.Join(" ", Array.ConvertAll(arguments, FriendsInstallation.Quote));
-        string rejoin = "", previousRoute = "", modsOverride = "";
+        string rejoin = "", modsOverride = "", applied = "";
         do
         {
             string session = Path.Combine(install, "mod-sync-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(session);
             try
             {
+                if (applied.Length != 0)
+                    File.WriteAllText(Path.Combine(session, "applied.txt"), applied);
                 RunModSync(helper, "prepare", session);
                 var start = new ProcessStartInfo(executable, gameArguments) { WorkingDirectory = game, UseShellExecute = false };
                 gameArguments = "";
@@ -132,12 +134,10 @@ internal sealed class FriendsLauncher
                 }
                 if (rejoin.Length != 0)
                 {
-                    if (rejoin == previousRoute)
-                        throw new IOException("请与房主核对游戏实际加载的 Mod 和配置。");
                     modsOverride = RunModSync(helper, "apply", session);
+                    applied = rejoin == "0 0" ? "" : File.ReadAllText(Path.Combine(session, "local.txt"));
                     if (modsOverride != "0" && modsOverride != "1")
                         throw new IOException("Mod 同步组件未返回有效的 Mod 开关。");
-                    previousRoute = rejoin;
                 }
             }
             finally
@@ -178,9 +178,28 @@ internal sealed class FriendsLauncher
         catch (FileNotFoundException) { return ""; }
     }
 
+    private void ProcessRequest(string operation, string helper, string session, string scanned, ref string completed)
+    {
+        if (scanned.Length == 0 || scanned == completed || ReadSession(session, operation + ".txt") != scanned)
+            return;
+        try
+        {
+            string detail = RunModSync(helper, operation, session, scanned);
+            if (detail.Length != 0) Note(detail);
+        }
+        catch (Exception error)
+        {
+            if (!(error is IOException || error is Win32Exception)) throw;
+            Note(error.Message);
+            FriendsInstallation.Publish(Path.Combine(session, operation + "-ready.txt"),
+                path => File.WriteAllText(path, "!" + scanned));
+        }
+        completed = scanned;
+    }
+
     private string WaitForGame(Process process, string helper, string session)
     {
-        string scanned = "", route = "", problem = "";
+        string scanned = "", planned = "", checkedRequest = "", route = "", problem = "";
         DateTime nextClose = DateTime.MinValue;
         while (!process.WaitForExit(300))
         {
@@ -203,6 +222,8 @@ internal sealed class FriendsLauncher
                     FriendsInstallation.Publish(Path.Combine(session, "scan-ready.txt"), path => File.WriteAllText(path, result));
                     scanned = request;
                 }
+                ProcessRequest("plan", helper, session, scanned, ref planned);
+                ProcessRequest("check", helper, session, scanned, ref checkedRequest);
                 string candidate = ReadSession(session, "apply.txt");
                 if (JoinRoute.IsMatch(candidate))
                     route = candidate;
@@ -227,6 +248,10 @@ internal sealed class FriendsLauncher
     {
         switch (issue)
         {
+            case "check": return "请核对工坊版本和本地配置。";
+            case "plan": return "请核对双方本地 Mod、版本和启用列表。";
+            case "rejoin": return "重启后 Mod 设置仍有差异，请检查自动改写配置的 Mod。";
+            case "popup": return "请检查客户端版本后重新进房。";
             case "scan": return "请检查 Mod 设置后重新进房。";
             case "setup": return "请用新版好友联机安装程序重新安装 Mod 同步组件。";
             case "goodtrip": return "内置快传没有加载。请重新启动游戏，并检查 transport.log。";

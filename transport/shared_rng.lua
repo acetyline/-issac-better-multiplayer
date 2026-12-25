@@ -144,9 +144,29 @@ end
 Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_NEW_ROOM, -1000000, enter_room)
 Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_PRE_GAME_EXIT, -1000000, reset_anchor)
 
+local function trace_item(event, item, seed, pool)
+    local frame = simulationFrame()
+    if frame == nil or Isaac.GetChallenge() ~= Challenge.CHALLENGE_DELETE_THIS then return end
+    local game = Game()
+    local room = game:GetRoom()
+    Isaac.DebugString("[BM challenge45] " .. event
+        .. " frame=" .. frame .. " room=" .. tostring(room and room:GetSpawnSeed())
+        .. " item=" .. tostring(item) .. " seed=" .. tostring(seed)
+        .. (pool and " pool=" .. pool or ""))
+end
+
+Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_GET_COLLECTIBLE, -1000000,
+    function(_, item, pool, _, seed)
+        trace_item("roll", item, seed, pool)
+    end)
+Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_PICKUP_INIT, -1000000,
+    function(_, pickup)
+        trace_item("pedestal", pickup.SubType, pickup.InitSeed)
+    end, PickupVariant.PICKUP_COLLECTIBLE)
+
 BetterMultiplayerRng = {
-    ClientVersion = "0.5.4",
-    ClientBuild = 504,
+    ClientVersion = "0.5.5",
+    ClientBuild = 505,
     Float = float,
     Online = function() return simulationFrame() ~= nil end,
     IsInRender = function()

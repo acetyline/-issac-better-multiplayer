@@ -62,7 +62,7 @@ $game = [IO.Path]::GetFullPath($GameDirectory)
 $stock = if ($OriginalExecutable) { [IO.Path]::GetFullPath($OriginalExecutable) } else { Join-Path $game 'isaac-ng.exe' }
 if (!$OriginalExecutable -and $FriendsOnly -and [IO.File]::Exists($stock)) {
     $entry = try { [Reflection.AssemblyName]::GetAssemblyName($stock).Name } catch [BadImageFormatException] { $null }
-    if ($entry -in 'BetterMultiplayer-0.5.4-Friends-Mods-Setup', 'BetterMultiplayer-0.5.3-Friends-Mods-Setup', 'BetterMultiplayer-0.5.2-Friends-Mods-Setup', 'BetterMultiplayer-0.5.1-Friends-Mods-Setup', 'BetterMultiplayer-0.5.0-Friends-Mods-Setup', 'BetterMultiplayer-0.4.0-Friends-Mods-Setup', 'BetterMultiplayer-0.3.0-preview-J511-Friends-Mods-Setup') {
+    if ($entry -in 'BetterMultiplayer-0.5.5-Friends-Mods-Setup', 'BetterMultiplayer-0.5.4-Friends-Mods-Setup', 'BetterMultiplayer-0.5.3-Friends-Mods-Setup', 'BetterMultiplayer-0.5.2-Friends-Mods-Setup', 'BetterMultiplayer-0.5.1-Friends-Mods-Setup', 'BetterMultiplayer-0.5.0-Friends-Mods-Setup', 'BetterMultiplayer-0.4.0-Friends-Mods-Setup', 'BetterMultiplayer-0.3.0-preview-J511-Friends-Mods-Setup') {
         $stock = Join-Path $game 'isaac-ng.bettermultiplayer-original.exe'
     }
 }
@@ -169,6 +169,9 @@ function Invoke-ModSync {
             if (!$problem) { $problem = 'Mod 同步组件提前退出。' }
             throw $problem
         }
+        if ($Operation -eq 'plan' -and $result.Result.Trim()) {
+            Write-LaunchLog ($result.Result.Trim())
+        }
         if ($Operation -eq 'apply') {
             $enabled = $result.Result.Trim()
             if ($enabled -notmatch '^[01]$') { throw 'Mod 同步组件未返回有效的 Mod 开关。' }
@@ -190,6 +193,7 @@ function Write-LaunchLog {
 function Wait-ModSyncGame {
     param([Diagnostics.Process] $Process, [string] $Session)
     $scanned = ''
+    $completed = @{ plan = ''; check = '' }
     $apply = Join-Path $Session 'apply.txt'
     $scan = Join-Path $Session 'scan.txt'
     $errorFile = Join-Path $Session 'error.txt'
@@ -215,6 +219,20 @@ function Wait-ModSyncGame {
                 $scanned = $request
             }
         }
+        if (!$route -and $scanned) {
+            foreach ($operation in 'plan', 'check') {
+                if ($completed[$operation] -eq $scanned) { continue }
+                $file = Join-Path $Session "$operation.txt"
+                if (!(Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+                if ([IO.File]::ReadAllText($file).Trim() -ne $scanned) { continue }
+                try { Invoke-ModSync -Operation $operation -Session $Session -ModsEnabled $scanned }
+                catch {
+                    Write-LaunchLog $_.Exception.Message
+                    [IO.File]::WriteAllText((Join-Path $Session "$operation-ready.txt"), '!' + $scanned)
+                }
+                $completed[$operation] = $scanned
+            }
+        }
         if (!$route -and (Test-Path -LiteralPath $apply -PathType Leaf)) {
             $request = [IO.File]::ReadAllText($apply).Trim()
             if ($request -match '^[0-9]{1,20} [0-9]{1,20}$') { $route = $request }
@@ -238,14 +256,16 @@ function Wait-ModSyncGame {
 }
 
 $isJ514 = Test-BinaryVersion $bytes 9539592 0x140 0x6B0775BF
-if ((!$isJ514 -and !(Test-BinaryVersion $bytes 9537032 0x140 0x6B01D5E1)) -or
+$isJ522 = Test-BinaryVersion $bytes 9581064 0x148 0x6B2C6AB9
+if ((!$isJ522 -and !$isJ514 -and !(Test-BinaryVersion $bytes 9537032 0x140 0x6B01D5E1)) -or
     !(Test-BinaryVersion $steamBytes 266336 0x108 0x672A8EF8)) {
-    throw '当前启动配置适用于 Windows Steam 版 Repentance+ 1.9.7.19.J511 和 1.9.7.20.J514。'
+    throw '当前启动配置适用于 Windows Steam 版 Repentance+ 1.9.7.19.J511、1.9.7.20.J514 和 1.9.7.21.J522。'
 }
-$gameBuild = if ($isJ514) { 'J514' } else { 'J511' }
+$gameBuild = if ($isJ522) { 'J522' } elseif ($isJ514) { 'J514' } else { 'J511' }
 if (!(Test-Path -LiteralPath $TransportDll -PathType Leaf)) { throw '请使用含 bm_steam.dll 的安装包。' }
 
-function Get-BuildRva([uint32] $J511, [uint32] $J514) {
+function Get-BuildRva([uint32] $J511, [uint32] $J514, [uint32] $J522) {
+    if ($isJ522) { return $J522 }
     if ($isJ514) { return $J514 }
     return $J511
 }
@@ -290,7 +310,7 @@ $gameBootstrap = $null
 $hasChineseMod = $false
 if ($FriendsOnly) {
     # The Chinese patch (cn_rep+_3568677664) changes the user profile loader name in place.
-    $bootstrapOffset = Get-Offset (Get-BuildRva 0x7A1694 0x7A2754)
+    $bootstrapOffset = Get-Offset (Get-BuildRva 0x7A1694 0x7A2754 0x7ab040)
     $bootstrapName = $ascii.GetString($bytes, $bootstrapOffset, 8)
     $bootstrapCandidate = Join-Path $game 'bootstp.dll'
     foreach ($name in 'cn_rep+_3568677664', 'rgon_cn_rep+_3630337418') {
@@ -316,13 +336,13 @@ if ($FriendsOnly) {
     } else { throw "请核对 $gameBuild 语言补丁入口。" }
 
     # 本地 Mod 提示与重启提示转到联机准备检查的正常返回。
-    $modsPrompt = Get-Offset (Get-BuildRva 0x521108 0x521618)
-    $restartPrompt = Get-Offset (Get-BuildRva 0x521112 0x521622)
+    $modsPrompt = Get-Offset (Get-BuildRva 0x521108 0x521618 0x527bf8)
+    $restartPrompt = Get-Offset (Get-BuildRva 0x521112 0x521622 0x527c02)
     if ([BitConverter]::ToUInt16($bytes, $modsPrompt) -ne 0x2A74 -or
         [BitConverter]::ToUInt16($bytes, $restartPrompt) -ne 0x1274 -or
-        [BitConverter]::ToUInt32($bytes, (Get-Offset (Get-BuildRva 0x50961F 0x509B0F))) -ne (Get-BuildRva 0x020A5CE8 0x020A7CE8) -or
-        [BitConverter]::ToUInt32($bytes, (Get-Offset (Get-BuildRva 0x5098DA 0x509DCA))) -ne 0x00CCD1E8 -or
-        [BitConverter]::ToUInt32($bytes, (Get-Offset (Get-BuildRva 0x509C7A 0x50A16A))) -ne 0x00C931E8) {
+        [BitConverter]::ToUInt32($bytes, (Get-Offset (Get-BuildRva 0x50961F 0x509B0F 0x51000f))) -ne (Get-BuildRva 0x020A5CE8 0x020A7CE8 0x20b5ce8) -or
+        [BitConverter]::ToUInt32($bytes, (Get-Offset (Get-BuildRva 0x5098DA 0x509DCA 0x5102ca))) -ne 0x00CCD1E8 -or
+        [BitConverter]::ToUInt32($bytes, (Get-Offset (Get-BuildRva 0x509C7A 0x50A16A 0x51066a))) -ne 0x00C931E8) {
         throw "请通过 Steam 验证 Repentance+ $gameBuild 的安装文件。"
     }
     $bytes[$modsPrompt + 1] = 0x0a
@@ -330,12 +350,13 @@ if ($FriendsOnly) {
 
     $previousFriendsExecutable = [byte[]]$bytes.Clone()
     # 设置读取和游戏菜单统一使用 Steam 模式。
-    Set-GameInstruction (Get-BuildRva 0x53ABC8 0x53B0E8) @(0x8B,0x75,0x08,0x89,0xB1,0xC0,0x00,0x00,0x00) @(0x6A,0x01,0x5E)
+    Set-GameInstruction (Get-BuildRva 0x53ABC8 0x53B0E8 0x541728) @(0x8B,0x75,0x08,0x89,0xB1,0xC0,0x00,0x00,0x00) @(0x6A,0x01,0x5E)
     # 跨平台确认窗口直接返回，联机服务选择固定走 Steam。
-    Set-GameInstruction (Get-BuildRva 0x59A2FE 0x59A96E) @(0x0F,0x85,0x8F,0x00,0x00,0x00) @(0xE9,0xD8,0x00,0x00,0x00,0x90)
-    Set-GameInstruction (Get-BuildRva 0x643014 0x643684) @(0x74,0x45,0x80,0x0D) @(0xEB,0x45)
+    Set-GameInstruction (Get-BuildRva 0x59A2FE 0x59A96E 0x5a22ee) @(0x0F,0x85,0x8F,0x00,0x00,0x00) @(0xE9,0xD8,0x00,0x00,0x00,0x90)
+    Set-GameInstruction (Get-BuildRva 0x643014 0x643684 0x64b274) @(0x74,0x45,0x80,0x0D) @(0xEB,0x45)
     # EOS 富状态邀请入口直接返回。
-    Set-GameInstruction (Get-BuildRva 0x66FE50 0x6704A0) @(0x55,0x8B,0xEC,0x6A,0xFF,0x68) @(0xC2,0x04,0x00)
+    $invite = if ($isJ522) { @(0x55,0x8B,0xEC,0x56,0x8B,0x75,0x08) } else { @(0x55,0x8B,0xEC,0x6A,0xFF,0x68) }
+    Set-GameInstruction (Get-BuildRva 0x66FE50 0x6704A0 0x678270) $invite @(0xC2,0x04,0x00)
 }
 
 $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
@@ -468,8 +489,8 @@ try {
     if ($FriendsOnly -and ![IO.File]::Exists($syncHelper)) { throw '请检查 bm_modsync.exe。' }
     $syncEnabled = $FriendsOnly
     $rejoin = ''
-    $restoredRoom = ''
     $modsOverride = ''
+    $applied = ''
     do {
         $start = [Diagnostics.ProcessStartInfo]::new($exe, $gameArguments)
         $gameArguments = ''
@@ -494,6 +515,7 @@ try {
         $session = Join-Path $install ('mod-sync-' + [guid]::NewGuid().ToString('N'))
         [void][IO.Directory]::CreateDirectory($session)
         try {
+            if ($applied) { [IO.File]::WriteAllText((Join-Path $session 'applied.txt'), $applied) }
             Invoke-ModSync -Operation prepare -Session $session
             $start.EnvironmentVariables['BETTERMULTIPLAYER_MODSYNC'] = $session
             $start.EnvironmentVariables['BETTERMULTIPLAYER_MODSYNC_REJOIN'] = $rejoin
@@ -506,12 +528,11 @@ try {
             }
             finally { $process.Dispose() }
             if ($rejoin) {
-                if ($restoredRoom -eq $rejoin) { throw '请与房主核对游戏实际加载的 Mod 和配置。' }
                 $modsOverride = Invoke-ModSync -Operation apply -Session $session
-                $restoredRoom = $rejoin
+                $applied = if ($rejoin -eq '0 0') { '' } else { [IO.File]::ReadAllText((Join-Path $session 'local.txt')) }
             }
         } finally {
-            foreach ($file in 'local.txt','installed.txt','blocked-mods.txt','scan.txt','scan-ready.txt','host.txt','items.txt','apply.txt','error.txt','update.tmp') {
+            foreach ($file in 'local.txt','applied.txt','installed.txt','blocked-mods.txt','scan.txt','scan-ready.txt','host.txt','plan.txt','plan-ready.txt','check.txt','check-ready.txt','items.txt','apply.txt','error.txt','update.tmp') {
                 [IO.File]::Delete((Join-Path $session $file))
             }
             [IO.Directory]::Delete($session)

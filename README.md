@@ -1,16 +1,16 @@
-# Better Multiplayer 0.5.4
+# Better Multiplayer 0.5.5
 
 简体中文 · [English](README.en.md)
 
-[安装版 EXE](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.4/BetterMultiplayer-0.5.4-Friends-Mods-Setup.exe) · [便携版 ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.4/BetterMultiplayer-0.5.4-Friends-Mods.zip) · [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=schinese)
+[安装版 EXE](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.5/BetterMultiplayer-0.5.5-Friends-Mods-Setup.exe) · [便携版 ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.5/BetterMultiplayer-0.5.5-Friends-Mods.zip) · [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=schinese)
 
-房主和客机请一起升级到 **0.5.4**，并使用相同的游戏版本。支持 Windows Steam 版《以撒的结合：忏悔+》1.9.7.19.J511 和 1.9.7.20.J514。
+房主和客机请一起升级到 **0.5.5**，并使用相同的游戏版本。支持 Windows Steam 版《以撒的结合：忏悔+》1.9.7.19.J511、1.9.7.20.J514 和 1.9.7.21.J522。
 
 ## 安装与联机
 
 1. 退出游戏，运行安装版 EXE 并选择游戏目录。使用工坊版时，先解压 Mod 目录中的 `installer.zip`。
 2. 从 Steam 启动游戏，进入 **Multiplayer → Friend Match**，邀请好友或加入公开房。
-3. 进房后确认待下载的 Mod。需要重启时，客户端会尝试自动回房。
+3. 进房后确认需要同步的内容。重启后客户端会尝试自动回房。
 
 启用[工坊配套 Mod](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=schinese) 后，开局时会检查客户端版本。工坊有新版时会显示提醒，按 **F8** 可隐藏或重新显示。
 
@@ -25,6 +25,14 @@
 退出游戏后，运行游戏目录中的 `BetterMultiplayer-Uninstall.exe` 可恢复原版启动入口。
 
 [好友版说明](transport/README-FriendsMods.md) · [构建说明](BUILD.md) · [GoodTrip 原作](https://steamcommunity.com/sharedfiles/filedetails/?id=1630477831) · 反馈 QQ 群 1137540529
+
+## 0.5.5 更新日志
+
+- 适配《忏悔+》1.9.7.21.J522。
+- 修复其他玩家移动干扰房主快传选房的问题。
+- 修复 Mod 同步时下载列表为空和重复提示重启的问题。
+- 修复 MiniMAPI 安装残缺时的同步问题。
+- 联机挑战 45 的道具抽取和基座记录可在 `log.txt` 中搜索 `[BM challenge45]`。
 
 ## 0.5.4 更新日志（相比 0.4.0）
 

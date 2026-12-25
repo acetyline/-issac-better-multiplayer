@@ -1,6 +1,6 @@
-# Better Multiplayer 0.5.4 好友 Mod 预览版
+# Better Multiplayer 0.5.5 好友 Mod 预览版
 
-支持 Windows Steam 版 Repentance+ 1.9.7.19.J511 和 1.9.7.20.J514。房间成员须使用相同的游戏版本和联机客户端。
+支持 Windows Steam 版 Repentance+ 1.9.7.19.J511、1.9.7.20.J514 和 1.9.7.21.J522。房间成员须使用相同的游戏版本和联机客户端。
 
 ## 启动
 
@@ -32,7 +32,7 @@
 
 ## Mod 同步
 
-房主在建房前选好 Mod 和配置。客机需要同步时，会先看到游戏内弹窗，列出待下载的工坊 Mod。选择继续后，Steam 会准备所需 Mod，客机会重启并尝试回到原房。选择取消可留在游戏，离开房间后可重新尝试。扫描出错或同步超时时，窗口标题会提示原因，处理后重新进房即可。两种房间都会对齐启用列表、Mod Config Menu 中文版的设置，以及 Mod 数据目录里的 config.json、settings.json 和 options.json。私人制作的本地 Mod 由各位玩家提前安装。
+房主在建房前选好 Mod 和配置。配置相同时直接进房。需要同步时，弹窗会显示 Mod 开关、启用列表、设置、缓存安装或工坊下载等变更。确认后客户端会检查工坊版本和配置，重启并尝试回到原房。选择取消可留在游戏，离开房间后可重新尝试。扫描出错或同步超时时，窗口标题会提示原因，处理后重新进房即可。两种房间都会对齐启用列表、Mod Config Menu 中文版的设置，以及 Mod 数据目录里的 config.json、settings.json 和 options.json。私人制作的本地 Mod 由各位玩家提前安装。
 
 TimeMachine [Fixed] 与 Range fix for Bones & Sword 会同步三个存档槽中的配置。Mod Config Menu 中文版会保留各自的对局数据。同步前的本地配置保存在游戏目录的 `BetterMultiplayerBackups` 中。
 
@@ -42,13 +42,13 @@ TimeMachine [Fixed] 与 Range fix for Bones & Sword 会同步三个存档槽中�
 
 房主启用 GoodTripPlus 时，建房会检查 MiniMAPI（1978904635）。出现依赖提示时选择继续，客户端会启用或安装 MiniMAPI。重启后请重新建房。客机按同步提示加入，双方各自保留地图存档。
 
-启用 MiniMAPI 后，每位玩家都可短按地图键切换显示模式，长按展开地图。房主通过内置快传或 GoodTripPlus 选择房间，全队同步传送。单人模式沿用原有地图设置。
+启用 MiniMAPI 后，每位玩家都可短按地图键切换显示模式，长按展开地图。房主用按住地图键的设备控制内置快传或 GoodTripPlus 的选房光标，全队同步传送。单人模式沿用原有地图设置。
 
 ## TimeMachine、共享随机数与内置防失步
 
 联机支持 **TimeMachine** 和 **TimeMachine [Fixed]**。同时启用时优先使用 Fixed。联机时原版机器和永恒宝箱可加速，其他 Mod 添加的机器按正常速度运行。内置防失步功能会处理联机随机数、方向输入、跟班及属性缓存。
 
-房主按反引号键打开联机控制台。输入 `giveitem c1` 为首位玩家添加道具，输入 `removeitem c1` 移除道具。编号范围为 `c1` 到 `c732`。
+房主按 F10 或反引号键打开联机控制台。输入 `giveitem c1` 为首位玩家添加道具，输入 `removeitem c1` 移除道具。编号范围为 `c1` 到 `c732`。
 
 其他 Mod 也可以在同步的游戏更新回调中使用 `BetterMultiplayerRng.Float(stream, entitySeed, actorSeed, sample)` 或 `IsaacOnlineDesyncGuard.API`。
 
@@ -56,4 +56,6 @@ TimeMachine [Fixed] 与 Range fix for Bones & Sword 会同步三个存档槽中�
 
 退出游戏，双击游戏目录中的 **BetterMultiplayer-Uninstall.exe** 并确认。Steam 恢复启动原版游戏。
 
-联机记录位于 `%LOCALAPPDATA%\BetterMultiplayer\Friends-Mods` 下对应安装目录的 `Native-P2P\J514-Friends\transport.log` 或 `Native-P2P\J511-Friends\transport.log`。
+联机记录位于 `%LOCALAPPDATA%\BetterMultiplayer\Friends-Mods` 中对应安装目录的 `Native-P2P\J522-Friends\transport.log`。其他版本使用对应的 J514 或 J511 目录。
+
+联机挑战 45 时，在游戏存档目录的 `log.txt` 搜索 `[BM challenge45]` 可查看抽取和基座生成时的道具编号、房间种子和事件种子。

@@ -21,8 +21,8 @@ static const char lobby_key[] = "bettermultiplayer_j511_owner";
 static const char public_key[] = "bettermultiplayer_j511_public";
 static const char member_key[] = "bettermultiplayer_j511_transport";
 static const char sync_member[] = "bm_j511_mod_ready";
-static const char j511_protocol[] = "friends-v1", j514_protocol[] = "friends-v2";
-static const char j511_sync_protocol[] = "friends-vj", j514_sync_protocol[] = "friends-vk";
+static const char *const protocols[] = { "friends-v1", "friends-v2", "friends-v3" };
+static const char *const sync_protocols[] = { "friends-vj", "friends-vk", "friends-vl" };
 static const char roster_prefix[] = "bm_j511_roster_";
 static char roster_parts[ROSTER_PARTS][ROSTER_PART_SIZE];
 static char ready_value[8];
@@ -106,14 +106,14 @@ void bm_friends_create_failed(uint64_t request)
 
 static const char *sync_protocol(void)
 {
-    return bm_game_j514 ? j514_sync_protocol : j511_sync_protocol;
+    return sync_protocols[bm_game_build];
 }
 
 static const char *room_protocol(void)
 {
     if (GetEnvironmentVariableW(L"BETTERMULTIPLAYER_MODSYNC", NULL, 0) > 0)
         return sync_protocol();
-    return bm_game_j514 ? j514_protocol : j511_protocol;
+    return protocols[bm_game_build];
 }
 
 static uint64_t expected_owner(uint64_t lobby)
@@ -157,8 +157,8 @@ static void __cdecl join_dialog(const uint32_t *choice, void *operation)
 bool bm_friends_install_cancel(void)
 {
     uint8_t *image = (uint8_t *)GetModuleHandleW(NULL);
-    const unsigned join_dialog_rva = BM_GAME_RVA(0x5172d0, 0x5177d0);
-    const unsigned dialog_handler_push = BM_GAME_RVA(0x51c006, 0x51c506);
+    const unsigned join_dialog_rva = BM_GAME_RVA(0x5172d0, 0x5177d0, 0x51dcc0);
+    const unsigned dialog_handler_push = BM_GAME_RVA(0x51c006, 0x51c506, 0x522bc6);
     uint8_t *site = image + dialog_handler_push;
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
     const IMAGE_NT_HEADERS32 *pe = (const IMAGE_NT_HEADERS32 *)(image + dos->e_lfanew);

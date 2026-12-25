@@ -24,6 +24,15 @@ if ($LASTEXITCODE -eq 0) { & "$env:TEMP\bm-stability.exe" }
 
 在仓库根目录运行 `lua tests/workshop.lua` 可验证中英文版本提醒和 F8 切换。
 
+在仓库根目录运行以下命令可验证联机挑战 45 日志、同步计划和确认弹窗。
+
+```powershell
+lua tests/challenge45.lua
+.\tests\sync-plan.ps1
+& $zig cc -target x86-windows-gnu -std=gnu23 -O2 -Wall -Wextra -Werror tests/sync-popup.c -o "$env:TEMP\bm-popup.exe"
+if ($LASTEXITCODE -eq 0) { & "$env:TEMP\bm-popup.exe" }
+```
+
 ## 发布
 
-0.5.4 的安装版和便携版位于 `dist/Friends-Only/`。GitHub Release 使用标签 `v0.5.4`，工坊版将同一份安装程序打包到 `installer.zip`。
+0.5.5 的安装版和便携版位于 `dist/Friends-Only/`。GitHub Release 使用标签 `v0.5.5`，工坊版将同一份安装程序打包到 `installer.zip`。

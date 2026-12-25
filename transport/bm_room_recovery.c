@@ -6,36 +6,35 @@
 
 #include "bm_room_recovery.h"
 
-#define UPDATE_CALL BM_GAME_RVA(0x56aa51, 0x56af81)
-#define RESET_POSITIONS BM_GAME_RVA(0x52ba4a, 0x52bf5a)
-#define FLOOR_JOIN_CALL BM_GAME_RVA(0x544e8e, 0x5453ae)
-#define PROCESS_JOINS BM_GAME_RVA(0x520610, 0x520b10)
-#define ROOM_FRAME BM_GAME_RVA(0x41c3e0, 0x41c370)
-#define ROOM_ENEMIES BM_GAME_RVA(0x5a3f0, 0x5a380)
-#define GAME_OBJECT BM_GAME_RVA(0x8994f8, 0x89a5f8)
-#define NET_OBJECT BM_GAME_RVA(0x89a094, 0x89b194)
+#define UPDATE_CALL BM_GAME_RVA(0x56aa51, 0x56af81, 0x572041)
+#define RESET_POSITIONS BM_GAME_RVA(0x52ba4a, 0x52bf5a, 0x53253a)
+#define FLOOR_JOIN_CALL BM_GAME_RVA(0x544e8e, 0x5453ae, 0x54b99f)
+#define PROCESS_JOINS BM_GAME_RVA(0x520610, 0x520b10, 0x527100)
+#define ROOM_FRAME BM_GAME_RVA(0x41c3e0, 0x41c370, 0x422350)
+#define ROOM_ENEMIES BM_GAME_RVA(0x5a3f0, 0x5a380, 0x05c6e0)
 
-#define ROOM_ITEM_CLEAR BM_GAME_RVA(0x52e2d4, 0x52e7e4)
-#define ROOM_ITEM_COPY BM_GAME_RVA(0x52e300, 0x52e810)
-#define NATIVE_COPY BM_GAME_RVA(0x710dff, 0x7114cf)
-#define ROOM_ITEM_BUFFER BM_GAME_RVA(0x899520, 0x89a620)
-#define PICKUP_ANIM_CALL BM_GAME_RVA(0x3b3c0b, 0x3b3c2b)
-#define PLAY_EXTRA_ANIM BM_GAME_RVA(0x3b49a0, 0x3b49c0)
-#define ANM2_IS_PLAYING 0x00b790
+#define ROOM_ITEM_CLEAR BM_GAME_RVA(0x52e2d4, 0x52e7e4, 0x534dd4)
+#define ROOM_ITEM_COPY BM_GAME_RVA(0x52e300, 0x52e810, 0x534e00)
+#define NATIVE_COPY BM_GAME_RVA(0x710dff, 0x7114cf, 0x71942f)
+#define ROOM_ITEM_BUFFER BM_GAME_RVA(0x899520, 0x89a620, 0x8a3720)
+#define PICKUP_ANIM_CALL BM_GAME_RVA(0x3b3c0b, 0x3b3c2b, 0x3b9e6b)
+#define PLAY_EXTRA_ANIM BM_GAME_RVA(0x3b49a0, 0x3b49c0, 0x3bac00)
+#define ANM2_IS_PLAYING BM_SINCE_522(0x00b790, 0x00b7d0)
 
+#define UPDATE_GAME BM_SINCE_522(0x301950, 0x306f60)
+#define GAME_PAUSED BM_SINCE_522(0x304190, 0x3097e0)
+#define ROOM_CLEAR BM_SINCE_522(0x27d10, 0x29b50)
+#define GAME_FRAME BM_SINCE_522(0x26508, 0x2650c)
+#define AMBUSH_ACTIVE BM_SINCE_522(0x265f8, 0x26600)
 enum {
     ROOM_ITEM_BUFFER_BYTES = 733 * sizeof(uint32_t),
     PLAYER_SPRITE_OFFSET = 0x41c
 };
 
 enum {
-    UPDATE_GAME = 0x301950,
-    GAME_PAUSED = 0x304190, ROOM_CLEAR = 0x27d10,
-    GAME_MODE = 8, GAMEPLAY = 2, NET_TRANSITION = 0x4b400,
-    NET_FRAME = 0x4b6b4, NET_MANAGER = 0x4b6a8, NET_ACTIVE = 0x4b6d0,
+    GAME_MODE = 8, GAMEPLAY = 2,
     JOIN_BUSY = 0x29, PENDING_JOINS = 0x1938, PLAYERS = 0x1baa8,
-    CURRENT_ROOM = 0x18300, CURRENT_ROOM_INDEX = 0x18304, GAME_FRAME = 0x26508,
-    AMBUSH_ACTIVE = 0x265f8, ROOM_DESCRIPTOR = 4, ROOM_VISITS = 0x40,
+    CURRENT_ROOM = 0x18300, CURRENT_ROOM_INDEX = 0x18304, ROOM_DESCRIPTOR = 4, ROOM_VISITS = 0x40,
     ROOM_SCRIPT_TIMER = 0x706c, CLEAR_FRAMES = 2, MIDRUN_SETTLE_FRAMES = 45
 };
 
@@ -112,12 +111,11 @@ bool bm_room_item_copy_install(void)
 
     uint8_t *site = image + ROOM_ITEM_COPY;
     const uint8_t *clear = image + ROOM_ITEM_CLEAR;
-    const char *expected_call = bm_game_j514 ? "\xe8\xba\x2c\x1e\x00" : "\xe8\xfa\x2a\x1e\x00";
     uintptr_t destination;
     memcpy(&destination, site - sizeof(destination), sizeof(destination));
     if (memcmp(clear, "\x68\x74\x0b\x00\x00", 5) || site[-5] != 0x68 ||
         destination != (uintptr_t)(image + ROOM_ITEM_BUFFER) ||
-        memcmp(site, expected_call, 5))
+        !bm_game_call(image, ROOM_ITEM_COPY, NATIVE_COPY))
         return false;
 
     DWORD previous, protection;
@@ -166,9 +164,9 @@ static void __thiscall update_with_room_recovery(uint8_t *game)
     if (processing)
         return;
     uint8_t *net = *net_object;
-    uint8_t *manager = net ? net + NET_MANAGER : NULL;
+    uint8_t *manager = net ? net + BM_NET_MANAGER : NULL;
     if (!net || !game || game != *game_object || *(const uint32_t *)(net + GAME_MODE) != GAMEPLAY ||
-        !net[NET_ACTIVE] || net[NET_TRANSITION] || manager[JOIN_BUSY] ||
+        !net[BM_NET_ACTIVE] || net[BM_NET_TRANSITION] || manager[JOIN_BUSY] ||
         *(const uintptr_t *)manager == *(const uintptr_t *)(manager + 4) ||
         *(const uintptr_t *)(game + PLAYERS) == *(const uintptr_t *)(game + PLAYERS + 4) ||
         !*(const uint32_t *)(manager + PENDING_JOINS)) {
@@ -202,7 +200,7 @@ static void __thiscall update_with_room_recovery(uint8_t *game)
         (cleared_room.attempted && frame - cleared_room.attempted_frame < 30))
         return;
 
-    const uint32_t input_frame = *(const uint32_t *)(net + NET_FRAME);
+    const uint32_t input_frame = *(const uint32_t *)(net + BM_NET_FRAME);
     cleared_room.attempted = true;
     cleared_room.attempted_frame = frame;
     room_checkpoint_encoded = false;
@@ -228,7 +226,9 @@ bool bm_room_recovery_install(int (*host_mode)(void), void (*report)(const char 
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
     const IMAGE_NT_HEADERS32 *pe = (const IMAGE_NT_HEADERS32 *)(image + dos->e_lfanew);
     if (pe->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
-        pe->OptionalHeader.SizeOfImage < NET_OBJECT + sizeof(void *) ||
+        pe->OptionalHeader.SizeOfImage < BM_APP_OBJECT + sizeof(void *) ||
+        !bm_game_call(image, UPDATE_CALL, UPDATE_GAME) ||
+        !bm_game_call(image, FLOOR_JOIN_CALL, PROCESS_JOINS) ||
         memcmp(image + PROCESS_JOINS, "\x55\x8b\xec\x6a\xff\x68", 6) ||
         memcmp(image + ROOM_CLEAR, "\x8b\x41\x04\x8a\x40\x44\x24\x01", 8))
         return false;
@@ -239,16 +239,14 @@ bool bm_room_recovery_install(int (*host_mode)(void), void (*report)(const char 
         size_t size;
         uintptr_t target;
     } patches[] = {
-        { UPDATE_CALL, bm_game_j514 ? "\xe8\xca\x69\xd9\xff" : "\xe8\xfa\x6e\xd9\xff",
-          5, (uintptr_t)update_with_room_recovery },
-        { FLOOR_JOIN_CALL, bm_game_j514 ? "\xe8\x5d\xb7\xfd\xff" : "\xe8\x7d\xb7\xfd\xff",
-          5, (uintptr_t)process_floor_joins },
+        { UPDATE_CALL, NULL, 5, (uintptr_t)update_with_room_recovery },
+        { FLOOR_JOIN_CALL, NULL, 5, (uintptr_t)process_floor_joins },
         { RESET_POSITIONS, "\x0f\x84\x81\x00\x00\x00", 6, (uintptr_t)preserve_checkpoint_positions }
     };
     const size_t count = sizeof(patches) / sizeof(patches[0]);
     DWORD previous[sizeof(patches) / sizeof(patches[0])];
     for (size_t i = 0; i < count; ++i) {
-        if (memcmp(image + patches[i].rva, patches[i].bytes, patches[i].size))
+        if (patches[i].bytes && memcmp(image + patches[i].rva, patches[i].bytes, patches[i].size))
             return false;
     }
     size_t writable = 0;
@@ -265,8 +263,8 @@ bool bm_room_recovery_install(int (*host_mode)(void), void (*report)(const char 
         room_clear = (__typeof__(room_clear))(image + ROOM_CLEAR);
         room_frame = (__typeof__(room_frame))(image + ROOM_FRAME);
         room_enemies = (__typeof__(room_enemies))(image + ROOM_ENEMIES);
-        game_object = (uint8_t *const *)(image + GAME_OBJECT);
-        net_object = (uint8_t *const *)(image + NET_OBJECT);
+        game_object = (uint8_t *const *)(image + BM_GAME_OBJECT);
+        net_object = (uint8_t *const *)(image + BM_APP_OBJECT);
         recovery_host_mode = host_mode;
         report_checkpoint = report;
         for (size_t i = 0; i < count; ++i) {

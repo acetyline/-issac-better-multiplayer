@@ -13,18 +13,19 @@ internal sealed class FriendsGameImage
     };
 
     private readonly byte[] bytes, legacy;
-    private readonly bool j514;
+    private readonly bool j514, j522;
     private readonly int sections, sectionCount, bootstrapOffset;
     internal readonly bool NeedsChineseBootstrap;
-    internal string Build { get { return j514 ? "J514" : "J511"; } }
+    internal string Build { get { return j522 ? "J522" : j514 ? "J514" : "J511"; } }
 
     internal FriendsGameImage(string executable, byte[] steam, bool hasChineseBootstrapDll = false, bool hasChinesePatchMod = false)
     {
         bytes = File.ReadAllBytes(executable);
         j514 = IsBuild(bytes, 9539592, 0x140, 0x6b0775bf);
-        if ((!j514 && !IsBuild(bytes, 9537032, 0x140, 0x6b01d5e1)) ||
+        j522 = IsBuild(bytes, 9581064, 0x148, 0x6b2c6ab9);
+        if ((!j522 && !j514 && !IsBuild(bytes, 9537032, 0x140, 0x6b01d5e1)) ||
             !IsBuild(steam, 266336, 0x108, 0x672a8ef8))
-            throw new IOException("当前启动配置适用于 Windows Steam 版 Repentance+ 1.9.7.19.J511 和 1.9.7.20.J514。");
+            throw new IOException("当前启动配置适用于 Windows Steam 版 Repentance+ 1.9.7.19.J511、1.9.7.20.J514 和 1.9.7.21.J522。");
 
         int header = BitConverter.ToInt32(bytes, 0x3c);
         int optional = header + 24;
@@ -34,7 +35,7 @@ internal sealed class FriendsGameImage
             throw InvalidImage();
         RedirectSteam(Offset(BitConverter.ToUInt32(bytes, optional + 104), 20));
 
-        bootstrapOffset = Offset(Rva(0x7a1694, 0x7a2754), 8);
+        bootstrapOffset = Offset(Rva(0x7a1694, 0x7a2754, 0x7ab040), 8);
         string bootstrap = Encoding.ASCII.GetString(bytes, bootstrapOffset, 8);
         if (bootstrap != "userenv\0" && bootstrap != "bootstp\0") throw InvalidImage();
         bool patchedInExe = bootstrap == "bootstp\0";
@@ -58,19 +59,19 @@ internal sealed class FriendsGameImage
         }
 
         // The Mod prompts and recovery calls must match the shipped game.
-        Expect(Rva(0x50961f, 0x509b0f), j514 ? 0x020a7ce8u : 0x020a5ce8u);
-        Expect(Rva(0x5098da, 0x509dca), 0x00ccd1e8);
-        Expect(Rva(0x509c7a, 0x50a16a), 0x00c931e8);
-        Replace(Rva(0x521108, 0x521618), new byte[] { 0x74, 0x2a }, new byte[] { 0x74, 0x0a });
-        Replace(Rva(0x521112, 0x521622), new byte[] { 0x74, 0x12 }, new byte[] { 0x74, 0 });
+        Expect(Rva(0x50961f, 0x509b0f, 0x51000f), Rva(0x020a5ce8, 0x020a7ce8, 0x020b5ce8));
+        Expect(Rva(0x5098da, 0x509dca, 0x5102ca), 0x00ccd1e8);
+        Expect(Rva(0x509c7a, 0x50a16a, 0x51066a), 0x00c931e8);
+        Replace(Rva(0x521108, 0x521618, 0x527bf8), new byte[] { 0x74, 0x2a }, new byte[] { 0x74, 0x0a });
+        Replace(Rva(0x521112, 0x521622, 0x527c02), new byte[] { 0x74, 0x12 }, new byte[] { 0x74, 0 });
 
         legacy = (byte[])bytes.Clone();
-        Replace(Rva(0x53abc8, 0x53b0e8),
+        Replace(Rva(0x53abc8, 0x53b0e8, 0x541728),
             new byte[] { 0x8b, 0x75, 0x08, 0x89, 0xb1, 0xc0, 0, 0, 0 }, new byte[] { 0x6a, 0x01, 0x5e });
-        Replace(Rva(0x59a2fe, 0x59a96e),
+        Replace(Rva(0x59a2fe, 0x59a96e, 0x5a22ee),
             new byte[] { 0x0f, 0x85, 0x8f, 0, 0, 0 }, new byte[] { 0xe9, 0xd8, 0, 0, 0, 0x90 });
-        Replace(Rva(0x643014, 0x643684), new byte[] { 0x74, 0x45, 0x80, 0x0d }, new byte[] { 0xeb, 0x45 });
-        Replace(Rva(0x66fe50, 0x6704a0),
+        Replace(Rva(0x643014, 0x643684, 0x64b274), new byte[] { 0x74, 0x45, 0x80, 0x0d }, new byte[] { 0xeb, 0x45 });
+        Replace(Rva(0x66fe50, 0x6704a0, 0x678270), j522 ? new byte[] { 0x55, 0x8b, 0xec, 0x56, 0x8b, 0x75, 0x08 } :
             new byte[] { 0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68 }, new byte[] { 0xc2, 0x04, 0 });
     }
 
@@ -83,7 +84,7 @@ internal sealed class FriendsGameImage
             BitConverter.ToUInt32(image, header + 8) == stamp;
     }
 
-    private uint Rva(uint older, uint newer) { return j514 ? newer : older; }
+    private uint Rva(uint v511, uint v514, uint v522) { return j522 ? v522 : j514 ? v514 : v511; }
 
     private IOException InvalidImage()
     {

@@ -5,12 +5,10 @@
 #include "bm_game_build.h"
 #include "bm_runtime.h"
 
-#define APP_OBJECT BM_GAME_RVA(0x89a094, 0x89b194)
-#define GAME_OBJECT BM_GAME_RVA(0x8994f8, 0x89a5f8)
-#define LOCAL_DEVICE BM_GAME_RVA(0x51afa0, 0x51b4a0)
-#define DESYNC_READY BM_GAME_RVA(0x50ac70, 0x50b160)
-#define RESIZE BM_GAME_RVA(0x5c1050, 0x5c16e0)
-#define FOCUS BM_GAME_RVA(0x5c10b0, 0x5c1740)
+#define LOCAL_DEVICE BM_GAME_RVA(0x51afa0, 0x51b4a0, 0x521b60)
+#define DESYNC_READY BM_GAME_RVA(0x50ac70, 0x50b160, 0x511660)
+#define RESIZE BM_GAME_RVA(0x5c1050, 0x5c16e0, 0x5c90b0)
+#define FOCUS BM_GAME_RVA(0x5c10b0, 0x5c1740, 0x5c9110)
 
 static uint8_t *const *app, *const *game;
 static uint8_t *(__thiscall *local_device)(void *);
@@ -27,7 +25,7 @@ static void *__thiscall local_profile(void *manager)
 
 static bool __cdecl device_available(void)
 {
-    return *game && *app && local_device(*app + 0x4b6a8);
+    return *game && *app && local_device(*app + BM_NET_MANAGER);
 }
 
 static bool __thiscall ready_to_confirm(void *handler)
@@ -88,27 +86,29 @@ bool bm_runtime_install(void)
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
     const IMAGE_NT_HEADERS32 *pe = (const IMAGE_NT_HEADERS32 *)(image + dos->e_lfanew);
     if (pe->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
-        pe->OptionalHeader.SizeOfImage < APP_OBJECT + 4 ||
-        pe->FileHeader.TimeDateStamp != BM_GAME_RVA(0x6b01d5e1, 0x6b0775bf))
+        pe->OptionalHeader.SizeOfImage < BM_APP_OBJECT + 4 ||
+        pe->FileHeader.TimeDateStamp != BM_GAME_RVA(0x6b01d5e1, 0x6b0775bf, 0x6b2c6ab9))
         return false;
 
-    app = (uint8_t *const *)(image + APP_OBJECT);
-    game = (uint8_t *const *)(image + GAME_OBJECT);
+    app = (uint8_t *const *)(image + BM_APP_OBJECT);
+    game = (uint8_t *const *)(image + BM_GAME_OBJECT);
     local_device = (void *)(image + LOCAL_DEVICE);
     desync_ready = (void *)(image + DESYNC_READY);
     resize_native = (void *)(image + RESIZE);
     focus_native = (void *)(image + FOCUS);
 
-    uint8_t *registration = image + BM_GAME_RVA(0x5c1966, 0x5c1ff6);
+    uint8_t *registration = image + BM_GAME_RVA(0x5c1966, 0x5c1ff6, 0x5c99c6);
     bool ok = register_handler(registration, (uintptr_t)resize_native, (uintptr_t)on_resize);
     ok &= register_handler(registration + 0x32, (uintptr_t)focus_native, (uintptr_t)on_focus);
 
     // Keep the game's existing profile-null branch and its controller sentinel.
-    const unsigned sites[] = { 0x250ef, 0x301456, BM_GAME_RVA(0x461b2b, 0x461a0b),
-                                BM_GAME_RVA(0x549e10, 0x54a330) };
+    const unsigned sites[] = {
+        BM_SINCE_522(0x250ef, 0x2510f), BM_SINCE_522(0x301456, 0x306af6),
+        BM_GAME_RVA(0x461b2b, 0x461a0b, 0x4680bb), BM_GAME_RVA(0x549e10, 0x54a330, 0x550986)
+    };
     for (unsigned i = 0; i < ARRAYSIZE(sites); ++i) {
         uint8_t *site = image + sites[i];
-        const bool ebx = sites[i] == 0x301456;
+        const bool ebx = i == 1;
         const char *read = ebx ? "\x8b\x98\x78\x03\x00\x00\x85\xdb\x74" :
                                  "\x8b\x80\x78\x03\x00\x00\x85\xc0\x74";
         const uint8_t *tail = (const uint8_t *)(ebx ? "\x8b\xd8\x90\x90\x90\x90" :
@@ -118,10 +118,10 @@ bool bm_runtime_install(void)
     }
 
     // Use the native wait paths until both the game and local input are ready.
-    uint8_t *confirm = image + BM_GAME_RVA(0x508e88, 0x509378);
+    uint8_t *confirm = image + BM_GAME_RVA(0x508e88, 0x509378, 0x50f878);
     ok &= matches_call(confirm, image + DESYNC_READY) && !memcmp(confirm + 5, "\x84\xc0\x0f\x84", 4) &&
           route(confirm, (uintptr_t)ready_to_confirm, NULL, 0);
-    uint8_t *begin = image + BM_GAME_RVA(0x509df6, 0x50a2e6);
+    uint8_t *begin = image + BM_GAME_RVA(0x509df6, 0x50a2e6, 0x5107e6);
     ok &= !memcmp(begin, "\x83\x3d", 2) && !memcmp(begin + 2, &game, 4) &&
           !memcmp(begin + 6, "\x00\x0f\x84\x45\x06\x00\x00", 7) &&
           route(begin, (uintptr_t)device_available, (const uint8_t *)"\x84\xc0", 2);

@@ -1,4 +1,5 @@
 local role, tick, down, pause, custom = 1, 0, false, false, false
+local mask, edges
 local function noop() end
 local function yes() return true end
 local callbacks = {}
@@ -14,7 +15,7 @@ local function run(event)
 end
 ModCallbacks = setmetatable({}, {__index = function(_, key) return key end})
 CallbackPriority = {EARLY = -100, LATE = 100}
-ButtonAction, RoomTransitionAnim = {}, {}
+Input, ButtonAction, RoomTransitionAnim = {}, {ACTION_MAP = 13}, {}
 Vector = function(x, y) return {X = x, Y = y} end
 local room = {Data = {Type = 1}, GridIndex = 84, SafeGridIndex = 84, ListIndex = 0}
 local level = {
@@ -35,6 +36,7 @@ Isaac = {
 }
 gt = {
     Name = "GoodTripPlus", get_map_hold_state = noop,
+    get_cursor_arrow_button = function() return 123 end,
     is_map_key_pressed = function() return custom end, get_map_key_binding = yes,
     teleport_to_grid_index = noop, _bmMapPatched = true, _bmLocalInput = {},
     step = function()
@@ -50,7 +52,7 @@ local api = {
     NextMapDisplayMode = function(self) self.DisplayMode = self.DisplayMode % 4 + 1 end,
 }
 MinimapAPI = api
-assert(loadfile("transport/goodtrip.lua"))(function() return role end, function() return down end,
+assert(loadfile("transport/goodtrip.lua"))(function() return role end, function() return down, mask, edges end,
     function() error("unexpected travel") end, noop, noop, yes)
 local function render(held, ticks)
     down = held
@@ -116,33 +118,68 @@ gt:step()
 gt:render_cursor()
 assert(steps == 1 and cursors == 1)
 local old_steps, old_cursors = steps, cursors
-for _, build in ipairs({511, 514}) do
-    local pad = build == 514 and 4 or 3
+for _, build in ipairs({511, 514, 522}) do
+    local pad = build >= 514 and 4 or 3
     local function read(_, slot)
         assert(slot == -2 and build == 511 or slot >= 0 and slot <= pad)
         return slot == pad
     end
     Input = {IsActionPressed = read, IsActionTriggered = read}
-    if build == 514 then Input.GetKeyboardDeviceId = function() return -2 end end
+    if build >= 514 then Input.GetKeyboardDeviceId = function() return -2 end end
+    role = 1
+    device = -2
+    mask, edges = 0, 0
+    render(true, 1)
+    assert(gt:get_cursor_arrow_button(1) == nil)
+    mask, edges = nil, nil
+    render(false, 1)
+    custom = true
+    render(false, 1)
+    assert(gt:get_cursor_arrow_button(1) == 123)
+    custom = false
+    render(false, 1)
+    for _, id in ipairs({-2, 4294967294, 0, 1, 2, 3}) do
+        device = id
+        render(true, 2)
+        assert(gt._bmLocalInput.IsActionPressed(1, 3) == (id == 3))
+        assert(gt._bmLocalInput.IsActionTriggered(1, 3) == (id == 3))
+        render(false, 1)
+    end
     for _, id in ipairs({4, 65537, 2147483649, -2147483647}) do
         device = id
         role = 1
+        mask, edges = 0, 0
         render(true, 10)
         assert(api:IsLarge())
+        assert(not gt._bmLocalInput.IsActionPressed(1, pad))
+        assert(not gt._bmLocalInput.IsActionTriggered(1, pad))
+        mask, edges = 2, 2
+        render(true, 1)
         gt:step()
         gt:render_cursor()
         assert(steps == old_steps + 1 and cursors == old_cursors + 1)
         old_steps, old_cursors = steps, cursors
         assert(gt._bmLocalInput.IsActionPressed(1, id))
         assert(gt._bmLocalInput.IsActionTriggered(1, id))
+        edges = 0
+        render(true, 1)
+        assert(gt._bmLocalInput.IsActionPressed(1, id))
+        assert(not gt._bmLocalInput.IsActionTriggered(1, id))
+        mask, edges = nil, nil
         render(false, 1)
         assert(not api:IsLarge())
         role = 2
+        mask, edges = 0, 0
         render(true, 10)
         assert(api:IsLarge())
+        assert(not gt._bmLocalInput.IsActionPressed(1, pad))
+        assert(not gt._bmLocalInput.IsActionTriggered(1, pad))
+        mask, edges = 2, 2
+        render(true, 1)
         gt:step()
         gt:render_cursor()
         assert(steps == old_steps and cursors == old_cursors)
+        mask, edges = nil, nil
         render(false, 1)
     end
 end
@@ -177,6 +214,7 @@ try_plus()
 try_plus()
 assert(steps == old_steps + 2 and cursors == old_cursors + 1)
 role = 0
+assert(gt:get_cursor_arrow_button(1) == 123)
 assert(api:GetConfig("MouseTeleport"))
 run("MC_PRE_GAME_EXIT")
 print("Minimap input tests passed.")

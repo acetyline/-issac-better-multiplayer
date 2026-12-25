@@ -50,17 +50,17 @@ int bm_settings_mods_enabled(void)
 
 bool bm_settings_install(bool friends_only)
 {
-    const unsigned read_number = BM_GAME_RVA(0x28b240, 0x28afd0);
-    const unsigned read_bool = BM_GAME_RVA(0x28b2e0, 0x28b070);
-    const unsigned format = 0x1f910;
+    const unsigned read_number = BM_GAME_RVA(0x28b240, 0x28afd0, 0x28fbf0);
+    const unsigned read_bool = BM_GAME_RVA(0x28b2e0, 0x28b070, 0x28fc90);
+    const unsigned format = BM_SINCE_522(0x1f910, 0x1f960);
     const struct {
         unsigned site, native;
         uintptr_t replacement;
     } patches[] = {
-        { BM_GAME_RVA(0x5396a2, 0x539bc2), read_bool, (uintptr_t)read_mods },
-        { BM_GAME_RVA(0x539a27, 0x539f47), read_number, (uintptr_t)read_crossplay },
-        { BM_GAME_RVA(0x539f7c, 0x53a49c), format, (uintptr_t)save_mods },
-        { BM_GAME_RVA(0x53a8bd, 0x53addd), format, (uintptr_t)save_crossplay }
+        { BM_GAME_RVA(0x5396a2, 0x539bc2, 0x540202), read_bool, (uintptr_t)read_mods },
+        { BM_GAME_RVA(0x539a27, 0x539f47, 0x540587), read_number, (uintptr_t)read_crossplay },
+        { BM_GAME_RVA(0x539f7c, 0x53a49c, 0x540adc), format, (uintptr_t)save_mods },
+        { BM_GAME_RVA(0x53a8bd, 0x53addd, 0x54141d), format, (uintptr_t)save_crossplay }
     };
     uint8_t *image = (uint8_t *)GetModuleHandleW(NULL);
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;

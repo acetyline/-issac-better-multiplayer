@@ -23,16 +23,16 @@ end
 local controllers = {-2, 0, 1, 2, 3}
 
 local function input_slot(id)
+    if id == nil then return end
     if id ~= -2 and (id < 0 or id > 3) then return end
     if type(Input.GetKeyboardDeviceId) == "function" then return id == -2 and 0 or id + 1 end
     return id
 end
 
-local function local_action(query, action)
-    for _, id in ipairs(controllers) do
-        if query(action, input_slot(id)) then return true end
-    end
-    return false
+local map_slot, directions, edges
+
+local function direction_down(mask, action)
+    return (mask & (1 << action)) ~= 0
 end
 
 -- Online player IDs may refer to virtual controllers. Only local slots reach Input.
@@ -54,6 +54,7 @@ end
 
 local function clear_hold()
     held_frames, hold_start, hold_role = 0, nil, nil
+    map_slot, directions, edges = nil, nil, nil
 end
 
 local function bind_minimap()
@@ -126,19 +127,22 @@ local function update_map_input()
         last_mode = mode
         if Isaac.DebugString then Isaac.DebugString("[BM map] " .. mode) end
     end
-    if not ready or r == 0 or interrupted then return end
+    if r == 0 or interrupted then return end
     local tick = Game():GetFrameCount()
     if hold_role ~= r or (hold_start and tick < hold_start) then clear_hold() end
-    local down = mapPressed()
-    if not down and use_plus and controller and plus_key_pressed and plus.get_map_key_binding
+    local down, pressed, triggered = mapPressed()
+    local slot = input_slot(controller)
+    if not down and use_plus and plus_key_pressed and plus.get_map_key_binding
         and (plus:get_map_key_binding("MapKeyboardKey") or plus:get_map_key_binding("MapControllerKey")) then
         for _, id in ipairs(controllers) do
-            if plus_key_pressed(plus, id) then
-                down = true
+            if (not map_slot or input_slot(id) == map_slot) and plus_key_pressed(plus, id) then
+                down, slot = true, input_slot(id)
                 break
             end
         end
     end
+    if down and not hold_start then map_slot = slot end
+    directions, edges = pressed, triggered
     if down then
         if not hold_start then
             hold_id, hold_start, hold_role = hold_id + 1, tick, r
@@ -147,8 +151,8 @@ local function update_map_input()
     elseif hold_start then
         local duration = math.max(held_frames, tick - hold_start)
         clear_hold()
-        local limit = minimap:GetConfig("DisplayMode") == 3 and 9 or 8
-        if duration <= limit and type(minimap.NextMapDisplayMode) == "function" then
+        local limit = ready and minimap:GetConfig("DisplayMode") == 3 and 9 or 8
+        if ready and duration <= limit and type(minimap.NextMapDisplayMode) == "function" then
             minimap:NextMapDisplayMode()
         end
     end
@@ -171,7 +175,13 @@ bind_plus = function()
             input[method] = function(action, slot)
                 if role() == 0 then return Input[method](action, slot) end
                 if action == ButtonAction.ACTION_MAP then return false end
-                return local_action(Input[method], action)
+                if role() ~= 1 then return false end
+                if directions and action >= 0 and action < 8 then
+                    local mask = method == "IsActionPressed" and directions or edges
+                    return direction_down(mask or 0, action)
+                end
+                local owner = map_slot or input_slot(player_controller())
+                return owner ~= nil and Input[method](action, owner) or false
             end
         end
     end
@@ -183,6 +193,17 @@ bind_plus = function()
         clear_hold()
         if Isaac.DebugString then Isaac.DebugString("[BM map] GoodTripPlus fallback " .. tostring(value)) end
     end
+    -- Plus checks raw keyboard arrows after the device action query.
+    local orig_arrow = mod.get_cursor_arrow_button
+    if type(orig_arrow) == "function" then
+        mod.get_cursor_arrow_button = function(...)
+            local r = role()
+            if r == 0 or (r == 1 and directions == nil and map_slot == input_slot(-2)) then
+                return orig_arrow(...)
+            end
+        end
+    end
+
     local orig_step, orig_cursor = mod.step, mod.render_cursor
     if type(orig_step) == "function" then
         mod.step = function(...)
@@ -402,8 +423,7 @@ end
 
 local function is_map_pressed(current_role, device)
     if current_role == 1 then
-        if map_ready then return held_frames > 0 end
-        return mapPressed()
+        return held_frames > 0
     elseif current_role == 0 and player then
         return Input.IsActionPressed(ButtonAction.ACTION_MAP, device)
     end
@@ -934,13 +954,12 @@ local function draw_minimap(view_only)
 end
 
 local function local_action_value(action)
-    local best = 0
-    for _, id in ipairs(controllers) do
-        local slot = input_slot(id)
-        local v = Input.GetActionValue and Input.GetActionValue(action, slot) or (Input.IsActionPressed(action, slot) and 1 or 0)
-        if v > best then best = v end
+    if role() == 1 and directions then
+        return direction_down(directions, action) and 1 or 0
     end
-    return best
+    local slot = map_slot or input_slot(player_controller())
+    if slot == nil then return 0 end
+    return Input.GetActionValue and Input.GetActionValue(action, slot) or (Input.IsActionPressed(action, slot) and 1 or 0)
 end
 
 local function local_shoot_pressed()
@@ -1110,7 +1129,7 @@ local function on_render()
     end
     if current_role == 2 then
         mmp_ctrl, mouse_magnet, ui_timer = false, false, 0
-        local held = not map_ready and mapPressed()
+        local held = not map_ready and held_frames > 0
         if held and refresh_state() and (level:GetCurses() & LevelCurse.CURSE_OF_THE_LOST) == 0 then
             if not ensure_sprites() then return end
             if not prev_map_held or prep_alarm or level:GetRooms().Size ~= mapped_count then

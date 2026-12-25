@@ -1,16 +1,16 @@
-# Better Multiplayer 0.5.4
+# Better Multiplayer 0.5.5
 
 [简体中文](README.md) · English
 
-[Windows installer](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.4/BetterMultiplayer-0.5.4-Friends-Mods-Setup.exe) · [Portable ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.4/BetterMultiplayer-0.5.4-Friends-Mods.zip) · [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=english)
+[Windows installer](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.5/BetterMultiplayer-0.5.5-Friends-Mods-Setup.exe) · [Portable ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.5.5/BetterMultiplayer-0.5.5-Friends-Mods.zip) · [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=english)
 
-The host and all guests should install **0.5.4** and use the same game version. Supports The Binding of Isaac: Repentance+ for Windows on Steam, builds 1.9.7.19.J511 and 1.9.7.20.J514.
+The host and all guests should install **0.5.5** and use the same game version. Supports The Binding of Isaac: Repentance+ for Windows on Steam, builds 1.9.7.19.J511, 1.9.7.20.J514 and 1.9.7.21.J522.
 
 ## Install and play
 
 1. Close the game, run the installer, and select the game folder. For the Workshop version, extract `installer.zip` from the mod folder first.
 2. Launch through Steam and open **Multiplayer → Friend Match** to invite friends or join a public lobby.
-3. Review and confirm missing Workshop mods when joining. If a restart is needed, the client will try to rejoin the lobby.
+3. Review the changes when joining. After a restart, the client will try to rejoin the lobby.
 
 Enable the [Workshop companion](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=english) to check your client version at the start of a run. If the Workshop has a newer version, press **F8** to hide or reopen the reminder.
 
@@ -25,6 +25,14 @@ Enable the [Workshop companion](https://steamcommunity.com/sharedfiles/filedetai
 To restore the original launcher, close the game and run `BetterMultiplayer-Uninstall.exe` in the game folder.
 
 [Player guide in Chinese](transport/README-FriendsMods.md) · [Build guide in Chinese](BUILD.md) · [Original GoodTrip](https://steamcommunity.com/sharedfiles/filedetails/?id=1630477831) · Feedback via QQ group 1137540529
+
+## Changes in 0.5.5
+
+- Added support for Repentance+ 1.9.7.21.J522.
+- Fixed other players’ movement interfering with the host’s fast travel cursor.
+- Fixed empty download lists and repeated restart prompts during mod sync.
+- Fixed mod sync when MiniMAPI is partially installed.
+- Challenge 45 logs item rolls and pedestal spawns under `[BM challenge45]` in `log.txt`.
 
 ## Changes from 0.4.0 to 0.5.4
 
