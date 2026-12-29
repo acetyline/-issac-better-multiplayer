@@ -1,4 +1,4 @@
-# Better Multiplayer 0.5.6 好友 Mod 预览版
+# Better Multiplayer 0.5.7 好友 Mod 预览版
 
 支持 Windows Steam 版 Repentance+ 1.9.7.19.J511、1.9.7.20.J514、1.9.7.21.J522 和 1.9.7.22.J527。房间成员须使用相同的游戏版本和联机客户端。
 
@@ -32,7 +32,7 @@
 
 ## Mod 同步
 
-房主在建房前选好 Mod 和配置。配置相同时直接进房。需要同步时，弹窗会显示 Mod 开关、启用列表、设置、缓存安装或工坊下载等变更。确认后客户端会检查工坊版本和配置，重启并尝试回到原房。选择取消可留在游戏，离开房间后可重新尝试。扫描出错或同步超时时，窗口标题会提示原因，处理后重新进房即可。两种房间都会对齐启用列表、Mod Config Menu 中文版的设置，以及 Mod 数据目录里的 config.json、settings.json 和 options.json。私人制作的本地 Mod 由各位玩家提前安装。
+房主在建房前选好 Mod 和配置。Mod Config Menu 可在单机中使用，联机期间菜单保持关闭。配置相同时直接进房。需要同步时，弹窗会显示 Mod 开关、启用列表、设置、缓存安装或工坊下载等变更。确认后客户端会检查工坊版本和配置，重启并尝试回到原房。选择取消可留在游戏，离开房间后可重新尝试。扫描出错或同步超时时，窗口标题会提示原因，处理后重新进房即可。两种房间都会对齐启用列表、Mod Config Menu 中文版的设置，以及 Mod 数据目录里的 config.json、settings.json 和 options.json。私人制作的本地 Mod 由各位玩家提前安装。
 
 TimeMachine [Fixed] 与 Range fix for Bones & Sword 会同步三个存档槽中的配置。Mod Config Menu 中文版会保留各自的对局数据。同步前的本地配置保存在游戏目录的 `BetterMultiplayerBackups` 中。
 

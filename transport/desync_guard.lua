@@ -340,12 +340,28 @@ local function inspect_player_state(player)
     end
 end
 
+-- MCM freezes every player in the same render callback that opens its menu.
+local guarded_open
+local function guard_config_menu()
+    local menu = ModConfigMenu
+    if type(menu) ~= "table" then return end
+    local open = menu.OpenConfigMenu
+    if type(open) == "function" and open ~= guarded_open then
+        guarded_open = function(...)
+            if simulationFrame() == nil and not is_online() then
+                return open(...)
+            end
+        end
+        menu.OpenConfigMenu = guarded_open
+    end
+    if menu.IsVisible == true and type(menu.CloseConfigMenu) == "function"
+        and (simulationFrame() ~= nil or is_online()) then
+        menu.CloseConfigMenu()
+    end
+end
+
 local function on_post_update()
     if not simulating() then return end
-    if ModConfigMenu and ModConfigMenu.IsVisible == true and type(ModConfigMenu.CloseConfigMenu) == "function" then
-        ModConfigMenu.CloseConfigMenu()
-    end
-
     local game = Game()
     local num = game:GetNumPlayers()
     for i = 0, num - 1 do
@@ -377,6 +393,8 @@ local function reset_room()
 end
 
 Isaac.AddPriorityCallback(guard, ModCallbacks.MC_POST_PLAYER_UPDATE, -1000000, update_player_directional_input)
+Isaac.AddPriorityCallback(guard, ModCallbacks.MC_POST_GAME_STARTED, CallbackPriority.IMPORTANT, guard_config_menu)
+Isaac.AddPriorityCallback(guard, ModCallbacks.MC_POST_RENDER, CallbackPriority.IMPORTANT, guard_config_menu)
 Isaac.AddPriorityCallback(guard, ModCallbacks.MC_POST_GAME_STARTED, CallbackPriority.EARLY, reset_room)
 Isaac.AddPriorityCallback(guard, ModCallbacks.MC_POST_NEW_ROOM, CallbackPriority.EARLY, reset_room)
 Isaac.AddPriorityCallback(guard, ModCallbacks.MC_FAMILIAR_INIT, CallbackPriority.LATE, on_familiar_init)
