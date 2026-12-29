@@ -30,6 +30,8 @@ if ($LASTEXITCODE -eq 0) { & "$env:TEMP\bm-repentogon.exe" }
 
 在仓库根目录运行 `lua tests/workshop.lua` 可验证中英文版本提醒和 F8 切换。
 
+运行 `.\tests\workshop-package.ps1 -Package <工坊包目录> -PreviousHelper <上一版同步助手路径>` 可验证新旧客户端读取工坊包、XML 编码兼容和 Mod 扫描。
+
 运行 `lua tests/repentogon-guard.lua` 可验证忏悔龙联机的随机序列、调试界面和退房恢复。用 Zig 构建 `tests/repentogon-guard.c` 后，传入 REPENTOGON 1.1.3a 目录可验证配套 Lua 运行库和插件接口。
 
 在仓库根目录运行以下命令可验证联机菜单防护、挑战 45 日志、同步计划和确认弹窗。
@@ -44,4 +46,4 @@ if ($LASTEXITCODE -eq 0) { & "$env:TEMP\bm-popup.exe" }
 
 ## 发布
 
-0.6 的安装版和便携版位于 `dist/Friends-Only/`。GitHub Release 使用标签 `v0.6`，工坊版将同一份安装程序打包到 `installer.zip`，同时提供忏悔龙独立插件包。
+0.6.1 的安装版和便携版位于 `dist/Friends-Only/`。GitHub Release 使用标签 `v0.6.1`，工坊版将同一份安装程序打包到 `installer.zip`，同时提供忏悔龙独立插件包。

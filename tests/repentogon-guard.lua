@@ -11,7 +11,7 @@ if not Fixture then
 end
 
 local f, cb = Fixture, ModCallbacks
-assert(REPENTOGON.BetterMultiplayerGuard and BetterMultiplayerRng.ClientBuild == 600 and BetterMultiplayerRng.ClientVersion == "0.6")
+assert(REPENTOGON.BetterMultiplayerGuard and BetterMultiplayerRng.ClientBuild == 601 and BetterMultiplayerRng.ClientVersion == "0.6.1")
 assert(not BetterMultiplayerRng.Online() and not BetterMultiplayerRng.IsInRender())
 assert(Random() == 77 and RandomVector() == 78 and RandomFloat() == 79)
 local pressed = 0

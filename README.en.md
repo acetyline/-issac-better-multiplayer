@@ -1,14 +1,14 @@
-# Better Multiplayer 0.6
+# Better Multiplayer 0.6.1
 
 [简体中文](README.md) · English
 
-[Windows installer](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.6/BetterMultiplayer-0.6-Friends-Mods-Setup.exe) · [Portable ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.6/BetterMultiplayer-0.6-Friends-Mods.zip) · [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=english)
+[Windows installer](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.6.1/BetterMultiplayer-0.6.1-Friends-Mods-Setup.exe) · [Portable ZIP](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.6.1/BetterMultiplayer-0.6.1-Friends-Mods.zip) · [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3844818566&l=english)
 
-The host and all guests should install **0.6** and use the same game version. Supports The Binding of Isaac: Repentance+ for Windows on Steam, builds 1.9.7.19.J511, 1.9.7.20.J514, 1.9.7.21.J522 and 1.9.7.22.J527.
+The host and all guests should install **0.6.1** and use the same game version. Supports The Binding of Isaac: Repentance+ for Windows on Steam, builds 1.9.7.19.J511, 1.9.7.20.J514, 1.9.7.21.J522 and 1.9.7.22.J527.
 
 ## Install and play
 
-For REPENTOGON 1.1.3a (J273), both players should extract the [standalone plugin](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.6/BetterMultiplayer-0.6-REPENTOGON-1.1.3a.zip) to the game folder and use the REPENTOGON Launcher. The same archive is in the Workshop folder.
+For REPENTOGON 1.1.3a (J273), both players should extract the [standalone plugin](https://github.com/acetyline/-issac-better-multiplayer/releases/download/v0.6.1/BetterMultiplayer-0.6.1-REPENTOGON-1.1.3a.zip) to the game folder and use the REPENTOGON Launcher. The same archive is in the Workshop folder.
 
 Standard installation
 
@@ -29,6 +29,10 @@ Enable the [Workshop companion](https://steamcommunity.com/sharedfiles/filedetai
 To restore the original launcher, close the game and run `BetterMultiplayer-Uninstall.exe` in the game folder.
 
 [Player guide in Chinese](transport/README-FriendsMods.md) · [Build guide in Chinese](BUILD.md) · [Original GoodTrip](https://steamcommunity.com/sharedfiles/filedetails/?id=1630477831) · Feedback via QQ group 1137540529
+
+## Changes in 0.6.1
+
+- 修复bug
 
 ## Changes in 0.6
 

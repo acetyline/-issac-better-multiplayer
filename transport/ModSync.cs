@@ -209,11 +209,28 @@ namespace BetterMultiplayer
             var parser = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 1024 * 1024 };
             try
             {
-                using (var reader = XmlReader.Create(file, parser))
-                    return XElement.Load(reader);
+                using (var input = File.OpenRead(file))
+                {
+                    // Workshop 0.6 used the utf8 alias. Decode that declaration with strict UTF-8.
+                    byte[] prefix = new byte[512];
+                    int count = input.Read(prefix, 0, prefix.Length);
+                    int start = count >= 3 && prefix[0] == 0xef && prefix[1] == 0xbb && prefix[2] == 0xbf ? 3 : 0;
+                    if (Regex.IsMatch(Encoding.ASCII.GetString(prefix, start, count - start),
+                        @"\A<\?xml\s+[^?]*\bencoding\s*=\s*(['""])utf8\1", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                    {
+                        input.Position = start;
+                        using (var text = new StreamReader(input, Utf8, false))
+                        using (var reader = XmlReader.Create(text, parser))
+                            return XElement.Load(reader);
+                    }
+                    input.Position = 0;
+                    using (var reader = XmlReader.Create(input, parser))
+                        return XElement.Load(reader);
+                }
             }
-            catch (XmlException error)
+            catch (Exception error)
             {
+                if (!(error is XmlException) && !(error is DecoderFallbackException)) throw;
                 throw new IOException("请检查 Mod 元数据文件「" + file + "」。" +
                                       Environment.NewLine + error.Message, error);
             }
