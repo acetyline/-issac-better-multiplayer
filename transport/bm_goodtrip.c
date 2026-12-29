@@ -582,6 +582,9 @@ static bool blocked_mod_script(const char *path, size_t length, bool *is_desync_
     size_t folder_length = 0;
     if (!extract_mod_folder(path, length, &folder, &folder_length))
         return false;
+    static const char rgon_notice[] = "repentogon_3127536138";
+    if (folder_length == sizeof(rgon_notice) - 1 && !_strnicmp(folder, rgon_notice, folder_length))
+        return true;
     if (is_desync_guard_folder(folder, folder_length)) {
         if (is_desync_guard) *is_desync_guard = true;
         return true;

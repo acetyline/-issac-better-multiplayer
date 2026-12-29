@@ -1,8 +1,10 @@
-# Better Multiplayer 0.5.7 好友 Mod 预览版
+# Better Multiplayer 0.6 好友 Mod 联机
 
 支持 Windows Steam 版 Repentance+ 1.9.7.19.J511、1.9.7.20.J514、1.9.7.21.J522 和 1.9.7.22.J527。房间成员须使用相同的游戏版本和联机客户端。
 
 ## 启动
+
+便携版解压后运行 `Start-FriendsMods.cmd`。加入忏悔龙好友房时，请双方使用忏悔龙专用插件并从 REPENTOGON Launcher 启动。
 
 双方运行同一版安装 EXE 并选择游戏目录。之后从 Steam 点击「开始游戏」即可启动 Better Multiplayer，窗口标题会显示 **(better multiplayer)**。
 

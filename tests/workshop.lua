@@ -21,28 +21,28 @@ local function render(visible)
     events[3]()
     if visible then
         assert(#lines==8 and face==Options.Language)
-        assert(lines[3]:find("0.5.7",1,true) and lines[5]:find("installer.zip",1,true) and lines[7]:find("F8",1,true))
+        assert(lines[3]:find("0.6",1,true) and lines[5]:find("installer.zip",1,true) and lines[7]:find("F8",1,true))
     else
         assert(#lines==0)
     end
 end
 for _,language in ipairs({"zh","en"}) do
     Options.Language=language
-    for _,build in ipairs({-1,0,500,501,502,503,504,505,506,507,508})do
+    for _,build in ipairs({-1,0,500,501,502,503,504,505,506,507,599,600,601})do
         BetterMultiplayerRng=nil
         if build==0 then BetterMultiplayerRng={} end
-        if build>0 then BetterMultiplayerRng={ClientBuild=build,ClientVersion="0.5."..(build-500)} end
+        if build>0 then BetterMultiplayerRng={ClientBuild=build,ClientVersion=string.format("0.%d.%d",build//100,build%100)} end
         key=false
         now=0
         events[1]()
-        render(build<507)
+        render(build<600)
         key=true
         render(false)
         render(false)
         key=false
         render(false)
         key=true
-        render(build<507)
+        render(build<600)
         key=false
         now=20000
         render(false)
@@ -50,4 +50,9 @@ for _,language in ipairs({"zh","en"}) do
         render(false)
     end
 end
-print("22 cases passed for zh/en, missing client, legacy, 500-508, F8 and timer")
+REPENTOGON = true
+BetterMultiplayerRng = nil
+events[1]()
+render(false)
+events[2]()
+print("Workshop client checks and REPENTOGON startup passed")

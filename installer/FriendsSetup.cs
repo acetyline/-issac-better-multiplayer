@@ -12,14 +12,14 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Better Multiplayer 好友联机安装")]
 [assembly: AssemblyProduct("Better Multiplayer")]
-[assembly: AssemblyVersion(Program.Version + ".0")]
-[assembly: AssemblyFileVersion(Program.Version + ".0")]
+[assembly: AssemblyVersion(Program.Version + ".0.0")]
+[assembly: AssemblyFileVersion(Program.Version + ".0.0")]
 [assembly: AssemblyInformationalVersion(Program.Version)]
 
 internal static class Program
 {
     internal const string Title = "Better Multiplayer";
-    internal const string Version = "0.5.7";
+    internal const string Version = "0.6";
 
     [STAThread]
     private static void Main(string[] arguments)
@@ -387,7 +387,8 @@ internal sealed class FriendsInstallation
                 name == "BetterMultiplayer-0.5.3-Friends-Mods-Setup" ||
                 name == "BetterMultiplayer-0.5.4-Friends-Mods-Setup" ||
                 name == "BetterMultiplayer-0.5.5-Friends-Mods-Setup" ||
-                name == "BetterMultiplayer-0.5.6-Friends-Mods-Setup";
+                name == "BetterMultiplayer-0.5.6-Friends-Mods-Setup" ||
+                name == "BetterMultiplayer-0.5.7-Friends-Mods-Setup";
         }
         catch (BadImageFormatException) { return false; }
     }

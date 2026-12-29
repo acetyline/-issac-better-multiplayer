@@ -22,6 +22,11 @@ bool bm_friends_discard_cancelled_join(uint64_t lobby);
 bool bm_friends_creating(uint64_t request);
 void bm_friends_create_failed(uint64_t request);
 void bm_friends_set_reporter(void (*reporter)(const char *));
+typedef enum { BM_NOTICE_NONE, BM_NOTICE_RGON_HOST, BM_NOTICE_STOCK_HOST, BM_NOTICE_VERSION,
+               BM_NOTICE_MEMBER, BM_NOTICE_MODS, BM_NOTICE_PROFILE, BM_NOTICE_UNMARKED, BM_NOTICE_GUARD } BmNotice;
+void bm_friends_notice(BmNotice notice);
+BmNotice bm_friends_take_notice(void);
+bool bm_friends_check_invite(uint64_t lobby);
 bool bm_friends_mark_synced(uint64_t lobby);
 bool bm_friends_synced(uint64_t lobby, uint64_t member);
 

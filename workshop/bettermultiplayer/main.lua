@@ -1,7 +1,7 @@
 local mod = RegisterMod("Better Multiplayer", 1)
 
-local REQUIRED_VERSION = "0.5.7"
-local REQUIRED_BUILD = 507
+local REQUIRED_VERSION = "0.6"
+local REQUIRED_BUILD = 600
 local DISPLAY_DURATION_MS = 20000
 
 local font = nil
@@ -29,6 +29,7 @@ local function ensureFont()
 end
 
 local function getStatusLines()
+    if REPENTOGON then return end
     local bm = BetterMultiplayerRng
     if bm and (tonumber(bm.ClientBuild) or 0) >= REQUIRED_BUILD then return end
     local version = bm and bm.ClientVersion

@@ -59,7 +59,8 @@ namespace BetterMultiplayer
 
         private static bool IsBlockedMod(string id, string name, string folder)
         {
-            if (id == "1630477831" || id == DesyncGuardId ||
+            if (id == "3127536138" || String.Equals(folder, "repentogon_3127536138", StringComparison.OrdinalIgnoreCase) ||
+                id == "1630477831" || id == DesyncGuardId ||
                 (!String.IsNullOrEmpty(name) && DesyncGuardName.IsMatch(name)) ||
                 (!String.IsNullOrEmpty(folder) && DesyncGuardName.IsMatch(folder)))
                 return true;

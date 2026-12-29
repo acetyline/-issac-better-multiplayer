@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include <string.h>
 
-typedef enum { BM_J511, BM_J514, BM_J522, BM_J527, BM_BUILD_COUNT } BmGameBuild;
+typedef enum { BM_J511, BM_J514, BM_J522, BM_J527, BM_RGON_J273, BM_BUILD_COUNT } BmGameBuild;
 extern BmGameBuild bm_game_build;
 
 #define BM_GAME_RVA(j511, j514, j522, j527) \

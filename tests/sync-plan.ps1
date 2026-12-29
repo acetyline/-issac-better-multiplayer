@@ -37,6 +37,12 @@ foreach ($game in $hostRoot, $client) {
 Test-SyncPlan ready
 Test-SyncPlan enable '' 1 0
 Test-SyncPlan disable '' 0 1
+New-TestMod $hostRoot 3127536138 '1' 'REPENTOGON installer notice'
+& $Helper prepare $hostRoot "$hostRoot\session" 1
+if ($LASTEXITCODE -or [IO.File]::ReadAllText("$hostRoot\session\blocked-mods.txt") -notmatch 'demo3127536138') {
+    throw 'REPENTOGON notice catalog'
+}
+Test-SyncPlan ready
 New-TestMod $hostRoot 1234567890 '1' '示例'
 Test-SyncPlan install '1234567890'
 New-TestMod $client 1234567890 '0' 'Demo'

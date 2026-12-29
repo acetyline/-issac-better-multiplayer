@@ -190,8 +190,12 @@ static void test_input(void)
 
 int main(void)
 {
+    const char *notice = "mods/repentogon_3127536138/main.lua";
+    const char *translation = "mods/rgon_cn_rep+_3630337418/main.lua";
+    CHECK(blocked_mod_script(notice, strlen(notice), NULL));
+    CHECK(!blocked_mod_script(translation, strlen(translation), NULL));
     test_mod_priority();
-    for (int build = BM_J511; build < BM_BUILD_COUNT; ++build) {
+    for (int build = BM_J511; build <= BM_J527; ++build) {
         bm_game_build = (BmGameBuild)build;
         resizes = focuses = input_count = 0;
         test_disconnect();

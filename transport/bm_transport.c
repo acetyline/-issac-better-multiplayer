@@ -17,6 +17,10 @@
 #include "bm_settings.h"
 #include "bm_runtime.h"
 #include "bm_speed.h"
+#ifdef BM_REPENTOGON
+#include "bm_repentogon.h"
+#include "bm_rgon_guard.h"
+#endif
 
 #if !defined(__i386__) && !defined(_M_IX86)
 #error This library implements the x86 Steamworks ABI.
@@ -220,6 +224,10 @@ static void report(const char *line)
 {
     WCHAR filename[MAX_PATH];
     DWORD length = GetEnvironmentVariableW(L"BETTERMULTIPLAYER_TRANSPORT_LOG", filename, MAX_PATH);
+#ifdef BM_REPENTOGON
+    if (!length)
+        length = GetFullPathNameW(L"bettermultiplayer-rgon.log", MAX_PATH, filename, NULL);
+#endif
     if (!length || length >= MAX_PATH)
         return;
     HANDLE file = CreateFileW(filename, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -307,7 +315,8 @@ static int goodtrip_room_role(void)
 
 static bool modsync_enabled(void)
 {
-    return bm_friends_only() && GetEnvironmentVariableW(L"BETTERMULTIPLAYER_MODSYNC", NULL, 0) > 0;
+    return bm_game_build != BM_RGON_J273 && bm_friends_only() &&
+           GetEnvironmentVariableW(L"BETTERMULTIPLAYER_MODSYNC", NULL, 0) > 0;
 }
 
 BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
@@ -317,6 +326,10 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
     // Install before the game loads its base Lua scripts, even with an empty mod list.
     if (reason == DLL_PROCESS_ATTACH) {
         InitializeCriticalSection(&queue_lock);
+#ifdef BM_REPENTOGON
+        bm_game_build = BM_RGON_J273;
+        return TRUE;
+#endif
         const uint8_t *image = (const uint8_t *)GetModuleHandleW(NULL);
         const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
         const IMAGE_NT_HEADERS32 *pe = (const IMAGE_NT_HEADERS32 *)(image + dos->e_lfanew);
@@ -327,8 +340,8 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
         case 0x6b2e00d5: bm_game_build = BM_J527; break;
         default: return FALSE;
         }
-        report(bm_runtime_install() ? "0.5.7 device and window guards ready.\r\n" :
-                                      "0.5.7 runtime guard signature mismatch.\r\n");
+        report(bm_runtime_install() ? "0.6 device and window guards ready.\r\n" :
+                                      "0.6 runtime guard signature mismatch.\r\n");
         settings_ready = bm_settings_install(bm_friends_only());
         report(settings_ready ? "Session options hooks ready.\r\n" : "Session options hooks unavailable.\r\n");
         if (modsync_enabled())
@@ -399,6 +412,9 @@ static bool lobby_mods_ready(void)
     EnterCriticalSection(&queue_lock);
     refresh_room(GetTickCount64());
     bool ready = bm_modsync_local_ready() && room.has_local && bm_friends_lobby_enrolled(active_lobby, room.owner);
+#ifdef BM_REPENTOGON
+    ready = ready && room.count > 1 && bm_friends_room_marked(active_lobby, room.owner) && bm_repentogon_profile_ready();
+#endif
     for (unsigned i = 0; ready && i < room.count; ++i) {
         const uint64_t member = room.members[i];
         if (member != local_user)
@@ -583,6 +599,24 @@ static void __thiscall lobby_chat_update(Callback *self, void *parameter)
     LeaveCriticalSection(&queue_lock);
 }
 
+static uint64_t invite_lobby;
+static ULONGLONG invite_deadline;
+
+static void __thiscall watch_invite(Callback *self, void *parameter)
+{
+    (void)self;
+    const GameLobbyJoinRequested *request = parameter;
+    if (!request || !request->lobby || !friends_room_only)
+        return;
+    invite_lobby = request->lobby;
+    invite_deadline = GetTickCount64() + 35000;
+    bool (__cdecl *query)(void *, uint64_t) =
+        (void *)valve_proc("SteamAPI_ISteamMatchmaking_RequestLobbyData");
+    if (query)
+        query(matchmaking, invite_lobby);
+    bm_friends_check_invite(invite_lobby);
+}
+
 static void __thiscall lobby_data_update(Callback *self, void *parameter)
 {
     (void)self;
@@ -592,6 +626,10 @@ static void __thiscall lobby_data_update(Callback *self, void *parameter)
     EnterCriticalSection(&queue_lock);
     if (record->lobby == active_lobby)
         room.expires = 0;
+    if (record->lobby == invite_lobby && record->member == record->lobby && GetTickCount64() < invite_deadline) {
+        bm_friends_check_invite(invite_lobby);
+        invite_lobby = 0;
+    }
     LeaveCriticalSection(&queue_lock);
 }
 
@@ -622,6 +660,9 @@ static int __thiscall enter_size(Callback *callback) { (void)callback; return (i
 static int __thiscall chat_size(Callback *callback) { (void)callback; return (int)sizeof(LobbyChatUpdate); }
 static int __thiscall data_size(Callback *callback) { (void)callback; return (int)sizeof(LobbyDataUpdate); }
 static int __thiscall persona_size(Callback *callback) { (void)callback; return (int)sizeof(PersonaStateChange); }
+static int __thiscall invite_size(Callback *callback) { (void)callback; return (int)sizeof(GameLobbyJoinRequested); }
+static const CallbackVTable invite_methods = { callback_result, watch_invite, invite_size };
+static Callback invite_callback = { &invite_methods, 0, STEAM_GAME_LOBBY_JOIN_REQUESTED };
 static const CallbackVTable enter_methods = { callback_result, lobby_enter, enter_size };
 static const CallbackVTable chat_methods = { callback_result, lobby_chat_update, chat_size };
 static const CallbackVTable data_methods = { callback_result, lobby_data_update, data_size };
@@ -679,21 +720,31 @@ static BOOL CALLBACK initialize_adapter(PINIT_ONCE once, PVOID parameter, PVOID 
     if (!local_user || !on_request(utils, session_request))
         return FALSE;
     friends_room_only = bm_friends_only();
+    if (friends_room_only)
+        bm_verify_matchmaking(matchmaking);
     init_relay(utils);
     register_callback(&enter_callback, STEAM_LOBBY_ENTER);
     register_callback(&chat_callback, STEAM_LOBBY_CHAT_UPDATE);
     register_callback(&data_callback, STEAM_LOBBY_DATA_UPDATE);
     register_callback(&persona_callback, STEAM_PERSONA_STATE_CHANGE);
+    if (friends_room_only)
+        register_callback(&invite_callback, STEAM_GAME_LOBBY_JOIN_REQUESTED);
     report("Steam P2P adapter ready.\r\n");
     const bool item_guard = bm_room_item_copy_install();
     report(item_guard ? "Room item buffer guard ready.\r\n" :
                                          "Room item buffer guard setup failed.\r\n");
-    report(bm_pickup_anim_install() ? "Modded pickup animation fallback ready.\r\n" :
-                                      "Modded pickup animation fallback setup failed.\r\n");
     if (friends_room_only) {
         bm_friends_set_reporter(report);
         if (!bm_friends_install_cancel())
             report("Friend lobby cancel hook unavailable.\r\n");
+    }
+    if (bm_game_build == BM_RGON_J273) {
+        InterlockedExchange(&adapter_ready, 1);
+        return TRUE;
+    }
+    report(bm_pickup_anim_install() ? "Modded pickup animation fallback ready.\r\n" :
+                                      "Modded pickup animation fallback setup failed.\r\n");
+    if (friends_room_only) {
         const bool sync_enabled = modsync_enabled();
         const bool goodtrip_ready = !sync_enabled || bm_goodtrip_install(goodtrip_room_role, goodtrip_room_owner, report);
         const bool characters_ready = !sync_enabled || bm_characters_install();
@@ -931,11 +982,15 @@ static void change_lobby(uint64_t lobby)
         if (active_lobby && friends_room_only)
             bm_modsync_tick(0, local_user, 0);
         active_lobby = lobby;
+#ifdef BM_REPENTOGON
+        bm_repentogon_room(lobby);
+#endif
         if (lobby && friends_room_only && modsync_enabled())
             bm_characters_prepare();
         room = (Room){ 0 };
         next_open_poll = 0;
-        bm_goodtrip_reset();
+        if (bm_game_build != BM_RGON_J273)
+            bm_goodtrip_reset();
         reported_send = false;
         reported_receive = false;
         report(lobby ? "Native Steam lobby entered.\r\n" : "Native Steam lobby left.\r\n");
@@ -1019,7 +1074,11 @@ static BOOL CALLBACK append_game_caption(HWND window, LPARAM parameter)
     if (process != (DWORD)parameter || !IsWindowVisible(window) || GetWindow(window, GW_OWNER))
         return TRUE;
 
+#ifdef BM_REPENTOGON
+    static const WCHAR suffix[] = L" (Better Multiplayer + REPENTOGON)";
+#else
     static const WCHAR suffix[] = L" (better multiplayer)";
+#endif
     WCHAR title[256];
     const int length = GetWindowTextW(window, title, 256);
     if (length <= 0 || !wcsstr(title, L"Binding of Isaac"))
@@ -1032,6 +1091,39 @@ static BOOL CALLBACK append_game_caption(HWND window, LPARAM parameter)
     return FALSE;
 }
 
+static void show_notice(void)
+{
+    const WCHAR *text;
+    switch (bm_friends_take_notice()) {
+    case BM_NOTICE_RGON_HOST:
+        text = L"房主正在使用忏悔龙。请安装双方同版的 Better Multiplayer 忏悔龙插件，从 REPENTOGON 启动后再加入。";
+        break;
+    case BM_NOTICE_STOCK_HOST:
+        text = L"房主正在使用普通版。请切换到普通版 Better Multiplayer，或请房主也使用忏悔龙插件。";
+        break;
+    case BM_NOTICE_VERSION:
+        text = L"请双方使用相同版本的忏悔龙和 Better Multiplayer 忏悔龙插件。";
+        break;
+    case BM_NOTICE_MEMBER:
+        text = L"有成员使用了另一种联机版本。请全员统一使用忏悔龙版或普通版后重新进房。";
+        break;
+    case BM_NOTICE_MODS:
+        text = L"双方启用的 Mod、版本或加载顺序有差异。请与房主对齐后重新进房。";
+        break;
+    case BM_NOTICE_PROFILE:
+        text = L"读取忏悔龙 Mod 列表失败，请检查已启用的 Mod 后重新进房。";
+        break;
+    case BM_NOTICE_GUARD:
+        text = L"忏悔龙联机保护初始化失败，请检查 bettermultiplayer-rgon.log 并重启游戏。";
+        break;
+    case BM_NOTICE_UNMARKED:
+        text = L"房间缺少忏悔龙插件标记。请确认房主从 REPENTOGON 启动并加载 Better Multiplayer 忏悔龙插件。";
+        break;
+    default: return;
+    }
+    MessageBoxW(game_caption_window, text, L"Better Multiplayer", MB_OK | MB_ICONINFORMATION);
+}
+
 void __cdecl SteamAPI_RunCallbacks(void)
 {
     HMODULE steam = valve_module();
@@ -1039,6 +1131,10 @@ void __cdecl SteamAPI_RunCallbacks(void)
         return;
     void (__cdecl *pump)(void) = (void (__cdecl *)(void))(void *)GetProcAddress(steam, "SteamAPI_RunCallbacks");
     try_initialize(steam);
+#ifdef BM_REPENTOGON
+    if (is_ready())
+        bm_repentogon_activate(lobby_mods_ready, report);
+#endif
     if (pump)
         pump();
     static ULONGLONG next_caption;
@@ -1052,6 +1148,7 @@ void __cdecl SteamAPI_RunCallbacks(void)
             EnumWindows(append_game_caption, process);
     }
     recover_lobby();
+    show_notice();
 }
 
 void *__cdecl SteamInternal_FindOrCreateUserInterface(int user, const char *version)
@@ -1149,6 +1246,9 @@ void __cdecl SteamAPI_Shutdown(void)
         SteamAPI_UnregisterCallback(&chat_callback);
         SteamAPI_UnregisterCallback(&data_callback);
         SteamAPI_UnregisterCallback(&persona_callback);
+        if (friends_room_only)
+            SteamAPI_UnregisterCallback(&invite_callback);
+        invite_lobby = 0;
         InitOnceInitialize(&adapter_once);
     }
     if (call) call();
@@ -1167,3 +1267,28 @@ int __cdecl SteamInternal_SteamAPI_Init(const char *versions, char *error)
     if (error) strcpy(error, "Better Multiplayer: unable to load the installed Steamworks library.");
     return 1;
 }
+
+#ifdef BM_REPENTOGON
+// The official ZHL loader calls ModInit before the game initializes Steam.
+__declspec(dllexport) int __cdecl ModInit(void)
+{
+    static const BmSteamImport imports[] = {
+#define BM_IMPORT(name) { #name, (void *)name }
+        BM_IMPORT(SteamAPI_GetHSteamUser), BM_IMPORT(SteamAPI_RunCallbacks),
+        BM_IMPORT(SteamInternal_SteamAPI_Init), BM_IMPORT(SteamAPI_Shutdown),
+        BM_IMPORT(SteamAPI_UnregisterCallResult), BM_IMPORT(SteamAPI_RegisterCallback),
+        BM_IMPORT(SteamAPI_RegisterCallResult), BM_IMPORT(SteamAPI_UnregisterCallback),
+        BM_IMPORT(SteamInternal_FindOrCreateUserInterface), BM_IMPORT(SteamInternal_ContextInit)
+#undef BM_IMPORT
+    };
+    if (!bm_repentogon_init(imports, ARRAYSIZE(imports)) ||
+        !bm_rgon_guard_register((uint8_t *)GetModuleHandleW(NULL), report)) {
+        report("REPENTOGON startup check failed.\r\n");
+        MessageBoxW(NULL, L"请使用 REPENTOGON 1.1.3a 和 J273 游戏副本，检查忏悔龙目录中的组件。",
+                    L"Better Multiplayer", MB_OK | MB_ICONINFORMATION);
+    } else {
+        report("REPENTOGON J273 Steam bridge ready.\r\n");
+    }
+    return 0;
+}
+#endif

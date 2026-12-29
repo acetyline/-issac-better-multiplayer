@@ -165,8 +165,8 @@ Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_PICKUP_INIT, -1000000,
     end, PickupVariant.PICKUP_COLLECTIBLE)
 
 BetterMultiplayerRng = {
-    ClientVersion = "0.5.7",
-    ClientBuild = 507,
+    ClientVersion = "0.6",
+    ClientBuild = 600,
     Float = float,
     Online = function() return simulationFrame() ~= nil end,
     IsInRender = function()

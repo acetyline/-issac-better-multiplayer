@@ -8,6 +8,9 @@
 
 #include "bm_characters.h"
 #include "bm_friends.h"
+#ifdef BM_REPENTOGON
+#include "bm_repentogon.h"
+#endif
 
 enum {
     LOBBY_PRIVATE = 0,
@@ -21,8 +24,8 @@ static const char lobby_key[] = "bettermultiplayer_j511_owner";
 static const char public_key[] = "bettermultiplayer_j511_public";
 static const char member_key[] = "bettermultiplayer_j511_transport";
 static const char sync_member[] = "bm_j511_mod_ready";
-static const char *const protocols[] = { "friends-v1", "friends-v2", "friends-v3", "friends-v4" };
-static const char *const sync_protocols[] = { "friends-vj", "friends-vk", "friends-vl", "friends-vm" };
+static const char *const protocols[] = { "friends-v1", "friends-v2", "friends-v3", "friends-v4", "rgon-113a2" };
+static const char *const sync_protocols[] = { "friends-vj", "friends-vk", "friends-vl", "friends-vm", "rgon-113a2" };
 _Static_assert(ARRAYSIZE(protocols) == BM_BUILD_COUNT && ARRAYSIZE(sync_protocols) == BM_BUILD_COUNT,
                "Each game build needs both lobby protocols");
 static const char roster_prefix[] = "bm_j511_roster_";
@@ -39,6 +42,21 @@ static uint64_t waiting_join, cancelled_join;
 static ULONGLONG join_expires, next_probe;
 static void (*report)(const char *);
 static void (__cdecl *stock_join_dialog)(const uint32_t *, void *);
+static volatile LONG notice;
+static uint64_t last_notice_room;
+static ULONGLONG last_notice_at;
+static uint64_t untagged_peer;
+static ULONGLONG untagged_since;
+
+void bm_friends_notice(BmNotice message)
+{
+    InterlockedCompareExchange(&notice, message, BM_NOTICE_NONE);
+}
+
+BmNotice bm_friends_take_notice(void)
+{
+    return (BmNotice)InterlockedExchange(&notice, BM_NOTICE_NONE);
+}
 
 #define METHOD(result, index, declaration) ((result (__thiscall *) declaration)stock->methods[index])
 #define PASS(result, name, index, declaration, invocation) \
@@ -113,9 +131,47 @@ static const char *sync_protocol(void)
 
 static const char *room_protocol(void)
 {
+    if (bm_game_build == BM_RGON_J273)
+        return protocols[BM_RGON_J273];
     if (GetEnvironmentVariableW(L"BETTERMULTIPLAYER_MODSYNC", NULL, 0) > 0)
         return sync_protocol();
     return protocols[bm_game_build];
+}
+
+static bool supports_public_rooms(void)
+{
+    return bm_game_build != BM_RGON_J273 && room_protocol() == sync_protocol();
+}
+
+static void warn_once(uint64_t lobby, BmNotice why)
+{
+    ULONGLONG now = GetTickCount64();
+    if (last_notice_room == lobby && lobby == verified_lobby &&
+        (why == BM_NOTICE_MEMBER || why == BM_NOTICE_MODS))
+        return;
+    if (last_notice_room == lobby && now - last_notice_at < 5000)
+        return;
+    last_notice_room = lobby;
+    last_notice_at = now;
+    bm_friends_notice(why);
+}
+
+bool bm_friends_check_invite(uint64_t lobby)
+{
+    if (!stock || !valid_lobby(lobby))
+        return true;
+    const char *value = get_lobby_data(NULL, lobby, lobby_key);
+    if (!value || !*value)
+        return true;
+    const bool rgon = bm_game_build == BM_RGON_J273;
+    const bool rgon_host = strncmp(value, "rgon-", 5) == 0;
+    if (!rgon && !rgon_host)
+        return true;
+    if (rgon == rgon_host && strncmp(value, room_protocol(), 10) == 0 && value[10] == ':')
+        return true;
+    warn_once(lobby, rgon == rgon_host ? BM_NOTICE_VERSION :
+                     rgon_host ? BM_NOTICE_RGON_HOST : BM_NOTICE_STOCK_HOST);
+    return false;
 }
 
 static uint64_t expected_owner(uint64_t lobby)
@@ -131,7 +187,7 @@ static uint64_t expected_owner(uint64_t lobby)
 static uint64_t __thiscall request_lobby_list(Matchmaking *self)
 {
     (void)self;
-    if (room_protocol() != sync_protocol())
+    if (!supports_public_rooms())
         return 0;
     filter_string(NULL, public_key, sync_protocol(), 0);
     const uint64_t call = METHOD(uint64_t, 4, (Matchmaking *))(stock);
@@ -159,8 +215,10 @@ static void __cdecl join_dialog(const uint32_t *choice, void *operation)
 bool bm_friends_install_cancel(void)
 {
     uint8_t *image = (uint8_t *)GetModuleHandleW(NULL);
-    const unsigned join_dialog_rva = BM_GAME_RVA(0x5172d0, 0x5177d0, 0x51dcc0, 0x51deb0);
-    const unsigned dialog_handler_push = BM_GAME_RVA(0x51c006, 0x51c506, 0x522bc6, 0x522db6);
+    const unsigned join_dialog_rva = bm_game_build == BM_RGON_J273 ? 0x4e51c0 :
+        BM_GAME_RVA(0x5172d0, 0x5177d0, 0x51dcc0, 0x51deb0);
+    const unsigned dialog_handler_push = bm_game_build == BM_RGON_J273 ? 0x4e827e :
+        BM_GAME_RVA(0x51c006, 0x51c506, 0x522bc6, 0x522db6);
     uint8_t *site = image + dialog_handler_push;
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
     const IMAGE_NT_HEADERS32 *pe = (const IMAGE_NT_HEADERS32 *)(image + dos->e_lfanew);
@@ -185,7 +243,7 @@ bool bm_friends_install_cancel(void)
 static uint64_t __thiscall create_lobby(Matchmaking *self, int type, int limit)
 {
     (void)self;
-    const bool public_room = room_protocol() == sync_protocol() && (type == LOBBY_PUBLIC || type == LOBBY_INVISIBLE);
+    const bool public_room = supports_public_rooms() && (type == LOBBY_PUBLIC || type == LOBBY_INVISIBLE);
     if ((!private_type(type) && !public_room) || limit < 2 || limit > 4) {
         if (report)
             report("Friend lobby create requested an unsupported room type or size.\r\n");
@@ -211,6 +269,10 @@ static uint64_t __thiscall join_lobby(Matchmaking *self, uint64_t lobby)
     (void)self;
     if (!valid_lobby(lobby))
         return 0;
+    if (!bm_friends_check_invite(lobby)) {
+        cancel_join();
+        return 0;
+    }
     const ULONGLONG now = GetTickCount64();
     if (creating_now(now) || !expected_owner(lobby)) {
         if (waiting_join != lobby) {
@@ -242,6 +304,8 @@ uint64_t bm_friends_retry_join(uint64_t *owner)
         return 0;
     const ULONGLONG now = GetTickCount64();
     if (now >= join_expires) {
+        if (bm_game_build == BM_RGON_J273)
+            warn_once(waiting_join, BM_NOTICE_UNMARKED);
         waiting_join = 0;
         if (report)
             report("Friend lobby join expired while waiting for room details.\r\n");
@@ -250,6 +314,10 @@ uint64_t bm_friends_retry_join(uint64_t *owner)
     if (now < next_probe || creating_now(now))
         return 0;
     next_probe = now + 1000;
+    if (!bm_friends_check_invite(waiting_join)) {
+        waiting_join = 0;
+        return 0;
+    }
     uint64_t host = expected_owner(waiting_join);
     if (!host) {
         const char *marker = get_lobby_data(NULL, waiting_join, lobby_key);
@@ -350,6 +418,8 @@ static Matchmaking wrapper = { methods };
 
 bool bm_friends_only(void)
 {
+    if (bm_game_build == BM_RGON_J273)
+        return true;
     char setting[2];
     return GetEnvironmentVariableA("BETTERMULTIPLAYER_FRIENDS_ONLY", setting, sizeof(setting)) == 1 && setting[0] == '1';
 }
@@ -374,6 +444,11 @@ bool bm_accept_friends_lobby(uint64_t lobby, uint64_t local)
         return false;
     if (verified_lobby == lobby && verified_owner == owner && expected_owner(lobby) == owner)
         return true;
+    if (pending_join == lobby && !bm_friends_check_invite(lobby)) {
+        pending_join = 0;
+        METHOD(void, 15, (Matchmaking *, uint64_t))(stock, lobby);
+        return false;
+    }
     bool hosting = pending_create && GetTickCount64() < create_expires && owner == local;
     bool joining = pending_join == lobby && expected_owner(lobby) == owner && owner != local;
     if (!hosting && !joining)
@@ -391,6 +466,8 @@ bool bm_accept_friends_lobby(uint64_t lobby, uint64_t local)
         pending_join = 0;
     verified_lobby = lobby;
     verified_owner = owner;
+    last_notice_room = 0;
+    untagged_peer = 0;
     METHOD(void, 25, (Matchmaking *, uint64_t, const char *, const char *))(stock, lobby, member_key, room_protocol());
     return true;
 }
@@ -403,12 +480,26 @@ bool bm_friends_room_marked(uint64_t lobby, uint64_t owner)
 bool bm_friends_member_marked(uint64_t lobby, uint64_t peer)
 {
     const char *value = get_member_data(NULL, lobby, peer, member_key);
+    if (bm_game_build == BM_RGON_J273 && (!value || !*value)) {
+        ULONGLONG now = GetTickCount64();
+        if (!untagged_peer || now - untagged_since > 15000) {
+            untagged_peer = peer;
+            untagged_since = now;
+        } else if (untagged_peer == peer && now - untagged_since >= 8000) {
+            warn_once(lobby, BM_NOTICE_MEMBER);
+        }
+    } else if (untagged_peer == peer) {
+        untagged_peer = 0;
+    }
+    if (value && *value && strcmp(value, room_protocol()) &&
+        (bm_game_build == BM_RGON_J273 || !strncmp(value, "rgon-", 5)))
+        warn_once(lobby, BM_NOTICE_MEMBER);
     return value && strcmp(value, room_protocol()) == 0;
 }
 
 bool bm_friends_public_lobby(uint64_t lobby, uint64_t owner)
 {
-    if (!stock || !owner || !valid_lobby(lobby) || room_protocol() != sync_protocol() || expected_owner(lobby) != owner)
+    if (!stock || !owner || !valid_lobby(lobby) || !supports_public_rooms() || expected_owner(lobby) != owner)
         return false;
     const char *value = get_lobby_data(NULL, lobby, public_key);
     return value && strcmp(value, sync_protocol()) == 0;
@@ -461,7 +552,11 @@ static void roster_key(char *key, size_t capacity, unsigned part)
 bool bm_friends_mark_synced(uint64_t lobby)
 {
     char roster[ROSTER_PARTS * ROSTER_PART_SIZE];
+#ifdef BM_REPENTOGON
+    if (!bm_repentogon_roster(roster, sizeof(roster))) {
+#else
     if (!bm_characters_roster(roster, sizeof(roster))) {
+#endif
         if (report)
             report("Could not prepare the online character roster.\r\n");
         return false;
@@ -501,6 +596,8 @@ bool bm_friends_synced(uint64_t lobby, uint64_t member)
     if (!ready_value[0] || !status || !*status)
         return false;
     if (strcmp(status, ready_value) != 0) {
+        if (bm_game_build == BM_RGON_J273)
+            warn_once(lobby, BM_NOTICE_MODS);
         if (report)
             report("Online character roster differs from a room member.\r\n");
         return false;
@@ -512,6 +609,8 @@ bool bm_friends_synced(uint64_t lobby, uint64_t member)
         if (!remote || !*remote)
             return false;
         if (strcmp(remote, roster_parts[i]) != 0) {
+            if (bm_game_build == BM_RGON_J273)
+                warn_once(lobby, BM_NOTICE_MODS);
             if (report)
                 report("Online character roster differs from a room member.\r\n");
             return false;
