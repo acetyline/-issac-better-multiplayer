@@ -22,7 +22,11 @@ static struct {
 } api;
 
 static const char script[] = {
-#embed "repentogon_guard.lua"
+#embed "repentogon_guard.lua" suffix(,)
+    '\n',
+#embed "challenge45_guard.lua" suffix(,)
+    '\n',
+#embed "reverie_guard.lua"
 };
 enum {
     REGISTRY = -1001000, LUA_STATE = 0x18, J273_GAME = 0x7e49f4,

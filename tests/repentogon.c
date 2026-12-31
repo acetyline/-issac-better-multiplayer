@@ -149,6 +149,46 @@ static void test_mods(void)
     }
 }
 
+static float point[2] = {18, -42};
+static unsigned lookups, reports;
+static void *__thiscall mock_lookup(void *state, const char *name)
+{
+    CHECK(state);
+    ++lookups;
+    return strcmp(name, "present") ? NULL : point;
+}
+
+static void record_menu(const char *text)
+{
+    CHECK(strstr(text, "J273"));
+    ++reports;
+}
+
+static void test_menu(void)
+{
+    unsigned menu[0x23c / 4] = {0};
+    unsigned *choice = &menu[0x230 / 4];
+    get_layer = get_position = mock_lookup;
+    menu_log = record_menu;
+    *choice = UINT_MAX;
+    uint8_t *layer = online_back_layer(menu + 1, "BackKey");
+    CHECK(layer && *choice == 2);
+    layer[0x74] = 1;
+    CHECK(online_back_layer(menu + 1, "present") == point);
+    void *animation[4] = {menu, NULL, NULL, NULL};
+    CHECK(online_position(NULL, "BackButton") != point);
+    const char *names[] = {"Doodle Position", "BackButton", "Descriptor Position"};
+    for (unsigned i = 0; i < ARRAYSIZE(names); ++i) {
+        float *xy = online_position(animation, names[i]);
+        CHECK(xy && xy[0] == 0 && xy[1] == 0);
+    }
+    animation[1] = menu;
+    CHECK(online_position(animation, "present") != point && lookups == 2);
+    animation[3] = menu;
+    CHECK(online_position(animation, "present") == point);
+    CHECK(online_position(animation, "BackButton") != point && lookups == 4 && reports == 5);
+}
+
 static void test_layout(const char *file)
 {
     FILE *input = fopen(file, "rb");
@@ -171,6 +211,9 @@ static void test_layout(const char *file)
         memcpy(slot, &value, 4);
     }
     CHECK(menu_layout());
+    game[DESCRIPTION_BRANCH] = 0x74;
+    CHECK(!open_friends() && game[JOIN] == 0xe9 && game[BACK_BRANCH] == 0x75);
+    game[DESCRIPTION_BRANCH] = 0x75;
     game[START_B] = 0;
     CHECK(!open_friends() && game[JOIN] == 0xe9);
     game[START_B] = 0xe8;
@@ -182,6 +225,11 @@ static void test_layout(const char *file)
     CHECK(bm_game_call(game, START_B, (uint32_t)((uintptr_t)start_when_ready - (uintptr_t)game)));
     CHECK(bm_game_call(game, JOIN_CHECK, (uint32_t)((uintptr_t)private_mod_check - (uintptr_t)game)));
     CHECK(bm_game_call(game, MENU_CHECK, (uint32_t)((uintptr_t)private_mod_check - (uintptr_t)game)));
+    CHECK(bm_game_call(game, BACK_LAYER, (uint32_t)((uintptr_t)online_back_layer - (uintptr_t)game)));
+    const unsigned positions[] = { DOODLE, BACK_BUTTON, DESCRIPTION };
+    for (unsigned i = 0; i < ARRAYSIZE(positions); ++i)
+        CHECK(bm_game_call(game, positions[i], (uint32_t)((uintptr_t)online_position - (uintptr_t)game)));
+    CHECK(game[DOODLE_BRANCH + 1] == 0xe9 && game[BACK_BRANCH] == 0xeb && game[DESCRIPTION_BRANCH] == 0xeb);
     CHECK(!open_friends());
     puts("J273 menu, invite, cancellation, item buffer and both start sites passed.");
 }
@@ -192,6 +240,7 @@ int main(int argc, char **argv)
     game = fixture;
     CHECK(fixture);
     if (argc == 2) test_layout(argv[1]);
+    test_menu();
     test_mods();
     test_room();
     CHECK(VirtualFree(fixture, 0, MEM_RELEASE));

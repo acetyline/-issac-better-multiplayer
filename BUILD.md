@@ -46,4 +46,4 @@ if ($LASTEXITCODE -eq 0) { & "$env:TEMP\bm-popup.exe" }
 
 ## 发布
 
-0.6.1 的安装版和便携版位于 `dist/Friends-Only/`。GitHub Release 使用标签 `v0.6.1`，工坊版将同一份安装程序打包到 `installer.zip`，同时提供忏悔龙独立插件包。
+0.6.2 的安装版和便携版位于 `dist/Friends-Only/`。GitHub Release 使用标签 `v0.6.2`，工坊版将同一份安装程序打包到 `installer.zip`，同时提供忏悔龙独立插件包。

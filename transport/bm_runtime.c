@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "bm_game_build.h"
@@ -9,28 +10,120 @@
 #define DESYNC_READY BM_GAME_RVA(0x50ac70, 0x50b160, 0x511660, 0x511830)
 #define RESIZE BM_GAME_RVA(0x5c1050, 0x5c16e0, 0x5c90b0, 0x5c92a0)
 #define FOCUS BM_GAME_RVA(0x5c10b0, 0x5c1740, 0x5c9110, 0x5c9300)
+#define PLAYER_LOG BM_GAME_RVA(0x50ceb2, 0x50d3a2, 0x5138a2, 0x513a72)
+#define GAME_LOG BM_GAME_RVA(0x62a590, 0x62ac20, 0x6326a0, 0x632880)
+#define CAPTURE_CALL BM_GAME_RVA(0x5117b5, 0x511ca5, 0x5181a5, 0x518385)
+#define CAPTURE BM_GAME_RVA(0x5feb80, 0x5ff1e0, 0x606d80, 0x606f60)
+#define UPLOAD_CALL BM_GAME_RVA(0x51185b, 0x511d4b, 0x51824b, 0x51842b)
+#define UPLOAD BM_GAME_RVA(0x513700, 0x513bf0, 0x51a0f0, 0x51a2e0)
+#define UPLOAD_THREAD BM_GAME_RVA(0x85d3a8, 0x85e3a8, 0x8674c8, 0x8674c8)
+enum { RUNTIME_ROOM = 0x18300, MAX_DEVICES = 4 };
 
 static uint8_t *const *app, *const *game;
 static uint8_t *(__thiscall *local_device)(void *);
 static bool (__thiscall *desync_ready)(void *);
 static void (__cdecl *resize_native)(int, int, void *);
 static void (__cdecl *focus_native)(bool, void *);
+static void (*runtime_log)(const char *);
+static void (__cdecl *game_log)(unsigned, const char *, ...);
+static void (__thiscall *capture_native)(const char *);
+static void (__cdecl *upload_native)(void);
+static volatile uint8_t *upload_thread;
+
+static unsigned device_count(const uint8_t *manager)
+{
+    if (!manager) return 0;
+    uint8_t *const *const *list = (uint8_t *const *const *)manager;
+    uintptr_t bytes = (uintptr_t)list[1] - (uintptr_t)list[0];
+    if (!list[0] || bytes > MAX_DEVICES * sizeof(void *) || bytes % sizeof(void *)) return 0;
+    unsigned count = bytes / sizeof(void *);
+    for (unsigned i = 0; i < count; ++i)
+        if (!list[0][i] || !*(void *const *)(list[0][i] + 0x370)) return 0;
+    return count;
+}
 
 // A remote player can remain in the device list after local input disconnects.
 static void *__thiscall local_profile(void *manager)
 {
-    const uint8_t *device = local_device(manager);
+    const uint8_t *device = device_count(manager) ? local_device(manager) : NULL;
     return device ? *(void *const *)(device + 0x378) : NULL;
 }
 
-static bool __cdecl device_available(void)
+static unsigned desync_devices(void)
 {
-    return *game && *app && local_device(*app + BM_NET_MANAGER);
+    if (!*game || !*app || !*(void *const *)(*game + RUNTIME_ROOM)) return 0;
+    uint8_t *manager = *app + BM_NET_MANAGER;
+    unsigned count = device_count(manager);
+    return count && local_device(manager) ? count : 0;
+}
+
+bool bm_runtime_local_controller(uint32_t *controller)
+{
+    if (!app || !*app || !(*app)[BM_NET_ACTIVE] || !local_device) return false;
+    uint8_t *manager = *app + BM_NET_MANAGER;
+    const uint8_t *device = device_count(manager) ? local_device(manager) : NULL;
+    if (!device) return false;
+    // IsIdxLocalPlayer compares ControllerIndex with the device's slot at +0xc.
+    memcpy(controller, device + 0xc, sizeof(*controller));
+    return *controller != UINT32_MAX;
+}
+
+static bool __cdecl begin_desync(void)
+{
+    unsigned count = desync_devices();
+    if (runtime_log) {
+        char line[112];
+        snprintf(line, sizeof(line), "DESYNC detected, frame=%u ready_devices=%u.\r\n",
+                 *app ? *(const unsigned *)(*app + BM_NET_FRAME) : 0, count);
+        runtime_log(line);
+    }
+    return count != 0;
 }
 
 static bool __thiscall ready_to_confirm(void *handler)
 {
-    return device_available() && desync_ready(handler);
+    if (!handler || !desync_devices() || !desync_ready(handler)) return false;
+    if (runtime_log) runtime_log("DESYNC preparing local report.\r\n");
+    return true;
+}
+
+static void __cdecl log_player(unsigned level, const char *line)
+{
+    // The game has already expanded this line with the Steam display name.
+    game_log(level, "%s", line);
+}
+
+static bool capture_ready(void)
+{
+    HMODULE gl = GetModuleHandleW(L"opengl32.dll");
+    HDC (WINAPI *current_dc)(void) = gl ? (void *)GetProcAddress(gl, "wglGetCurrentDC") : NULL;
+    HDC dc = current_dc ? current_dc() : NULL;
+    HWND window = dc ? WindowFromDC(dc) : NULL;
+    RECT rect;
+    return window && !IsIconic(window) && GetClientRect(window, &rect) &&
+           rect.right > 0 && rect.bottom > 0;
+}
+
+static void __thiscall capture_report(const char *path)
+{
+    if (path && *path && capture_ready()) {
+        if (runtime_log) runtime_log("DESYNC saving screenshot.\r\n");
+        capture_native(path);
+    } else if (runtime_log) {
+        runtime_log("DESYNC screenshot skipped, inactive rendering surface.\r\n");
+    }
+    if (runtime_log) runtime_log("DESYNC saving RNG history.\r\n");
+}
+
+static void __cdecl upload_report(void)
+{
+    // Native Thread::IsRunning reads the low bit of the thread flags.
+    if (upload_thread[4] & 1) {
+        if (runtime_log) runtime_log("DESYNC prior report upload still active, kept report locally.\r\n");
+        return;
+    }
+    if (runtime_log) runtime_log("DESYNC starting report upload.\r\n");
+    upload_native();
 }
 
 static void __cdecl on_resize(int width, int height, void *context)
@@ -80,7 +173,7 @@ static bool register_handler(uint8_t *site, uintptr_t original, uintptr_t handle
            replace(site + 6, &handler, sizeof(handler));
 }
 
-bool bm_runtime_install(void)
+bool bm_runtime_install(void (*report)(const char *))
 {
     uint8_t *image = (uint8_t *)GetModuleHandleW(NULL);
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
@@ -90,6 +183,18 @@ bool bm_runtime_install(void)
         pe->FileHeader.TimeDateStamp != BM_GAME_RVA(0x6b01d5e1, 0x6b0775bf, 0x6b2c6ab9, 0x6b2e00d5))
         return false;
 
+    if (memcmp(image + LOCAL_DEVICE + 0x90 + 0x18, "\x8b\x30\x39\x7e\x0c\x74\x10", 7) ||
+        !matches_call(image + PLAYER_LOG, image + GAME_LOG) ||
+        memcmp(image + PLAYER_LOG - 3, "\x50\x6a\x08", 3) ||
+        !matches_call(image + CAPTURE_CALL, image + CAPTURE) ||
+        !matches_call(image + UPLOAD_CALL, image + UPLOAD) ||
+        memcmp(image + UPLOAD + 0x848, "\x8b\x40\x10\xff\xd0\x84\xc0", 7))
+        return false;
+    runtime_log = report;
+    game_log = (void *)(image + GAME_LOG);
+    capture_native = (void *)(image + CAPTURE);
+    upload_native = (void *)(image + UPLOAD);
+    upload_thread = image + UPLOAD_THREAD;
     app = (uint8_t *const *)(image + BM_APP_OBJECT);
     game = (uint8_t *const *)(image + BM_GAME_OBJECT);
     local_device = (void *)(image + LOCAL_DEVICE);
@@ -124,6 +229,9 @@ bool bm_runtime_install(void)
     uint8_t *begin = image + BM_GAME_RVA(0x509df6, 0x50a2e6, 0x5107e6, 0x5109b6);
     ok &= !memcmp(begin, "\x83\x3d", 2) && !memcmp(begin + 2, &game, 4) &&
           !memcmp(begin + 6, "\x00\x0f\x84\x45\x06\x00\x00", 7) &&
-          route(begin, (uintptr_t)device_available, (const uint8_t *)"\x84\xc0", 2);
+          route(begin, (uintptr_t)begin_desync, (const uint8_t *)"\x84\xc0", 2);
+    ok &= route(image + PLAYER_LOG, (uintptr_t)log_player, NULL, 0);
+    ok &= route(image + CAPTURE_CALL, (uintptr_t)capture_report, NULL, 0);
+    ok &= route(image + UPLOAD_CALL, (uintptr_t)upload_report, NULL, 0);
     return ok;
 }

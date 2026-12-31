@@ -1,6 +1,13 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
+#include <windows.h>
+#include <stdint.h>
+static uint8_t *fixture;
+static HMODULE test_module(const WCHAR *name) { return name ? GetModuleHandleW(name) : (HMODULE)fixture; }
+#define GetModuleHandleW test_module
 #include "../transport/bm_runtime.c"
+#undef GetModuleHandleW
 #include "../transport/bm_settings.c"
 #include "../transport/bm_goodtrip.c"
 
@@ -71,6 +78,12 @@ static void focus(bool focused, void *context)
 static void test_disconnect(void)
 {
     uint8_t *window, *run;
+    uint8_t *devices[] = {device, device, device, device, device};
+    uint8_t ***list = (void *)(state + BM_NET_MANAGER);
+    list[0] = devices;
+    list[1] = devices + 2;
+    *(void **)(state + RUNTIME_ROOM) = state;
+    *(void **)(device + 0x370) = state;
     app = &window;
     game = &run;
     local_device = find_device;
@@ -80,7 +93,7 @@ static void test_disconnect(void)
     *(void **)(device + 0x378) = state;
     for (unsigned i = 0; i < 200000; ++i) {
         window = (i & 1) ? state : NULL;
-        run = (i & 2) ? device : NULL;
+        run = (i & 2) ? state : NULL;
         connected = (i & 4) != 0;
         on_resize(800, 600, device);
         on_focus(true, device);
@@ -89,6 +102,60 @@ static void test_disconnect(void)
         CHECK(local_profile(state + BM_NET_MANAGER) == (connected ? state : NULL));
     }
     CHECK(resizes == 100000 && focuses == 100000);
+    uint32_t slot = 0;
+    state[BM_NET_ACTIVE] = 1;
+    *(uint32_t *)(device + 0xc) = 19;
+    CHECK(bm_runtime_local_controller(&slot) && slot == 19);
+    *(uint32_t *)(device + 0xc) = UINT32_MAX;
+    CHECK(!bm_runtime_local_controller(&slot));
+    *(uint32_t *)(device + 0xc) = 0;
+    CHECK(bm_runtime_local_controller(&slot) && slot == 0);
+    state[BM_NET_ACTIVE] = 0;
+    CHECK(!bm_runtime_local_controller(&slot));
+    CHECK(begin_desync() && desync_devices() == 2);
+    list[1] = devices + 5;
+    CHECK(!ready_to_confirm(device));
+    list[1] = devices + 4;
+    CHECK(ready_to_confirm(device));
+    devices[2] = NULL;
+    CHECK(!begin_desync() && !local_profile(state + BM_NET_MANAGER));
+    devices[2] = device;
+    *(void **)(device + 0x370) = NULL;
+    CHECK(!ready_to_confirm(device));
+    *(void **)(device + 0x370) = state;
+    *(void **)(state + RUNTIME_ROOM) = NULL;
+    CHECK(!begin_desync() && !ready_to_confirm(device));
+    list[0] = list[1] = NULL;
+}
+
+static unsigned uploads, lines;
+static void upload(void) { ++uploads; }
+static void __cdecl record_player(unsigned level, const char *format, ...)
+{
+    CHECK(level == 8 && !strcmp(format, "%s"));
+    va_list args;
+    va_start(args, format);
+    CHECK(!strcmp(va_arg(args, const char *), "Player 1: 100% %s %n"));
+    va_end(args);
+    ++lines;
+}
+
+static void test_reports(void)
+{
+    uint8_t thread[8] = {0};
+    game_log = record_player;
+    log_player(8, "Player 1: 100% %s %n");
+    CHECK(lines == 1);
+    upload_thread = thread;
+    upload_native = upload;
+    thread[4] = 1;
+    upload_report();
+    CHECK(uploads == 0);
+    thread[4] = 2;
+    upload_report();
+    CHECK(uploads == 1);
+    capture_report(NULL);
+    capture_report("desync_screenshot");
 }
 
 static int host(void) { return ROLE_HOST; }
@@ -188,18 +255,47 @@ static void test_input(void)
     }
 }
 
-int main(void)
+static void test_runtime_image(const char *path)
 {
+    fixture = VirtualAlloc(NULL, 0xa00000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    FILE *input = fopen(path, "rb");
+    CHECK(fixture && input && fread(fixture, 1, 0xa00000, input) > 0x900000);
+    fclose(input);
+    unsigned registration = BM_GAME_RVA(0x5c196c, 0x5c1ffc, 0x5c99cc, 0x5c9bbc);
+    unsigned offsets[] = {registration, registration + 0x32,
+                          BM_GAME_RVA(0x509df8, 0x50a2e8, 0x5107e8, 0x5109b8)};
+    for (unsigned i = 0; i < ARRAYSIZE(offsets); ++i) {
+        uint32_t absolute;
+        memcpy(&absolute, fixture + offsets[i], 4);
+        absolute += (uintptr_t)fixture - 0x400000;
+        memcpy(fixture + offsets[i], &absolute, 4);
+    }
+    fixture[CAPTURE_CALL] = 0;
+    CHECK(!bm_runtime_install(NULL) && bm_game_call(fixture, PLAYER_LOG, GAME_LOG));
+    fixture[CAPTURE_CALL] = 0xe8;
+    CHECK(bm_runtime_install(NULL));
+    CHECK(matches_call(fixture + PLAYER_LOG, (void *)log_player));
+    CHECK(matches_call(fixture + CAPTURE_CALL, (void *)capture_report));
+    CHECK(matches_call(fixture + UPLOAD_CALL, (void *)upload_report));
+    CHECK(VirtualFree(fixture, 0, MEM_RELEASE));
+    printf("Runtime hooks passed on %s\n", path);
+}
+
+int main(int argc, char **argv)
+{
+    CHECK(argc == 1 || argc == 5);
     const char *notice = "mods/repentogon_3127536138/main.lua";
     const char *translation = "mods/rgon_cn_rep+_3630337418/main.lua";
     CHECK(blocked_mod_script(notice, strlen(notice), NULL));
     CHECK(!blocked_mod_script(translation, strlen(translation), NULL));
     test_mod_priority();
+    test_reports();
     for (int build = BM_J511; build <= BM_J527; ++build) {
         bm_game_build = (BmGameBuild)build;
         resizes = focuses = input_count = 0;
         test_disconnect();
         test_input();
+        if (argc == 5) test_runtime_image(argv[build + 1]);
     }
     puts("Mod settings, device, window, recovery and lockstep tests passed.");
     return 0;

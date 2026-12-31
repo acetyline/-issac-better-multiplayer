@@ -1,4 +1,4 @@
-local simulationFrame = ...
+local simulationFrame, roomRole = ...
 local localRandom = math.random
 local localRandomSeed = math.randomseed
 local localIsaacRandom = Random
@@ -165,10 +165,11 @@ Isaac.AddPriorityCallback(rng_mod, ModCallbacks.MC_POST_PICKUP_INIT, -1000000,
     end, PickupVariant.PICKUP_COLLECTIBLE)
 
 BetterMultiplayerRng = {
-    ClientVersion = "0.6.1",
-    ClientBuild = 601,
+    ClientVersion = "0.6.2",
+    ClientBuild = 602,
     Float = float,
     Online = function() return simulationFrame() ~= nil end,
+    InSession = function() return simulationFrame() ~= nil or (roomRole ~= nil and roomRole() ~= 0) end,
     IsInRender = function()
         return in_render
     end,

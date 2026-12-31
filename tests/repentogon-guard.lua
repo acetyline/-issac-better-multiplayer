@@ -11,7 +11,7 @@ if not Fixture then
 end
 
 local f, cb = Fixture, ModCallbacks
-assert(REPENTOGON.BetterMultiplayerGuard and BetterMultiplayerRng.ClientBuild == 601 and BetterMultiplayerRng.ClientVersion == "0.6.1")
+assert(REPENTOGON.BetterMultiplayerGuard and BetterMultiplayerRng.ClientBuild == 602 and BetterMultiplayerRng.ClientVersion == "0.6.2")
 assert(not BetterMultiplayerRng.Online() and not BetterMultiplayerRng.IsInRender())
 assert(Random() == 77 and RandomVector() == 78 and RandomFloat() == 79)
 local pressed = 0
@@ -23,7 +23,16 @@ ImGui.AddCallback("render", ImGuiCallback.Render, function()
     assert(BetterMultiplayerRng.IsInRender())
     f.rng:Next()
 end)
+local layouts = 0
+PlanetariumChance = {
+    Name = "Planetarium Chance",
+    updatePlanetariumChance = function() end,
+    updatePosition = function() layouts = layouts + 1 end,
+}
 _RunCallback(cb.MC_POST_MODS_LOADED)
+local guardedLayout = PlanetariumChance.updatePosition
+_RunCallback(cb.MC_POST_MODS_LOADED)
+assert(PlanetariumChance.updatePosition == guardedLayout)
 f.callbacks[cb.MC_EXECUTE_CMD] = function() return "command" end
 local cached = math.random
 local function otherCalls()
@@ -62,7 +71,10 @@ local function peer(id, noise, seed)
     f.rng = RNG(203, 17)
     SetRoom(id)
     SetFrame(0, 0, seed)
-    assert(BetterMultiplayerRng.Online())
+    assert(BetterMultiplayerRng.Online() and BetterMultiplayerRng.InSession())
+    local beforeLayout = layouts
+    PlanetariumChance:updatePosition()
+    assert(layouts == beforeLayout)
     _RunCallback(cb.MC_POST_NEW_ROOM)
     local first = PST:onDamage()
     assert(first > 0 and PST:onDeath() == first)
@@ -137,6 +149,8 @@ local function peer(id, noise, seed)
     assert(not pcall(math.random, 2, 1))
     _RunCallback(cb.MC_PRE_GAME_EXIT)
     SetRoom(nil)
+    PlanetariumChance:updatePosition()
+    assert(layouts == beforeLayout + 1 and not BetterMultiplayerRng.InSession())
     assert(StageAPI.RandomRNG:GetSeed() == 17 + noise)
     if tmmc then assert(f.slot.updates > 0) end
     return table.concat(rows, ",")

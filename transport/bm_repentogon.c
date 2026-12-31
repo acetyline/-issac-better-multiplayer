@@ -11,6 +11,9 @@
 enum {
     STEAM_IMPORTS = 0x6aa79c, MANAGER = 0x7e4a1c, MODS = 0x2a3bc, MODS_ENABLED = 0x2a178 + 0x51,
     ONLINE_CURSOR = 0x4c39ba, ONLINE_CHOICE = 0x4c3aa8, ONLINE_RENDER = 0x4c3c40,
+    BACK_LAYER = 0x4c3c82, GET_LAYER = 0x6c50, GET_POSITION = 0x6620,
+    DOODLE = 0x4c3eed, BACK_BUTTON = 0x4c3f82, DESCRIPTION = 0x4c44f9,
+    DOODLE_BRANCH = 0x4c3da4, BACK_BRANCH = 0x4c3f74, DESCRIPTION_BRANCH = 0x4c44eb,
     JOIN = 0x4e8130, CHECK_MODS = 0x4eaa30, JOIN_CHECK = 0x4e8162, MENU_CHECK = 0x559911,
     START_A = 0x4c8c32, START_B = 0x4c8c96, START = 0x4cb4f0
 };
@@ -18,6 +21,9 @@ enum {
 static uint8_t *game;
 static bool active, attempted, profile_ready;
 static bool (*start_ready)(void);
+static void (*menu_log)(const char *);
+typedef void *(__thiscall *MenuLookup)(void *, const char *);
+static MenuLookup get_layer, get_position;
 
 static bool release_version(const WCHAR *module, const char *export_name)
 {
@@ -136,8 +142,44 @@ static unsigned __stdcall select_online(unsigned *menu)
 {
     unsigned *choice = menu + 0x230 / sizeof(unsigned);
     if (*choice == 1) *choice = 4;
-    else if (*choice == 0) *choice = 2;
+    else if (*choice == 0 || *choice > 4) *choice = 2;
     return *choice;
+}
+
+static void *__thiscall online_back_layer(void *sprite, const char *name)
+{
+    static unsigned char fallback[0x75];
+    static bool entered, warned;
+    if (!entered && menu_log) {
+        entered = true;
+        menu_log("J273 online menu render started.\r\n");
+    }
+    select_online((unsigned *)((uint8_t *)sprite - 4));
+    void *layer = get_layer(sprite, name);
+    if (layer) return layer;
+    if (!warned && menu_log) {
+        warned = true;
+        menu_log("J273 online menu BackKey layer missing.\r\n");
+    }
+    // The caller writes the visibility byte at offset 0x74.
+    return fallback;
+}
+
+static void *__thiscall online_position(void *animation, const char *name)
+{
+    static float origin[2];
+    static unsigned warned;
+    void **state = animation;
+    void *position = state && state[0] && state[1] && state[3] ? get_position(animation, name) : NULL;
+    if (position) return position;
+    unsigned bit = !strcmp(name, "Doodle Position") ? 1 : !strcmp(name, "BackButton") ? 2 : 4;
+    if (!(warned & bit) && menu_log) {
+        char text[112];
+        warned |= bit;
+        snprintf(text, sizeof(text), "J273 online menu position fallback: %.48s.\r\n", name);
+        menu_log(text);
+    }
+    return origin;
 }
 
 static bool __thiscall private_mod_check(void *menu)
@@ -155,6 +197,12 @@ static bool menu_layout(void)
         !memcmp(game + ONLINE_CURSOR + 11, "\xe8\x76\xa7\x12\x00\x84\xc0", 7) &&
         !memcmp(game + ONLINE_CHOICE, "\x8b\x87\x30\x02\x00\x00\x85\xc0", 8) &&
         game[ONLINE_RENDER] == 0xe9 && game[ONLINE_RENDER + 5] == 0x68 &&
+        bm_game_call(game, BACK_LAYER, GET_LAYER) && !memcmp(game + BACK_LAYER + 5, "\x88\x58\x74", 3) &&
+        bm_game_call(game, DOODLE, GET_POSITION) && bm_game_call(game, BACK_BUTTON, GET_POSITION) &&
+        bm_game_call(game, DESCRIPTION, GET_POSITION) &&
+        !memcmp(game + DOODLE_BRANCH, "\x0f\x85\x3b\x01\x00\x00\x33\xc0", 8) &&
+        !memcmp(game + BACK_BRANCH, "\x75\x04\x33\xc0\xeb\x0d\x68", 7) &&
+        !memcmp(game + DESCRIPTION_BRANCH, "\x75\x04\x33\xc0\xeb\x17\x68", 7) &&
         game[JOIN] == 0xe9 && game[JOIN + 5] == 0x68 &&
         !memcmp(game + CHECK_MODS + 0x35, "\x83\xe8\x02\x74\x2a\x83\xe8\x01\x74\x1e", 10) &&
         bm_game_call(game, JOIN_CHECK, CHECK_MODS) && bm_game_call(game, MENU_CHECK, CHECK_MODS) &&
@@ -174,7 +222,7 @@ static bool open_friends(void)
         return false;
 
     static const struct { unsigned begin, end; } sites[] = {
-        { ONLINE_CURSOR, ONLINE_RENDER + 5 }, { START_A, START_B + 5 },
+        { ONLINE_CURSOR, DESCRIPTION + 5 }, { START_A, START_B + 5 },
         { JOIN, JOIN_CHECK + 5 }, { MENU_CHECK, MENU_CHECK + 5 }
     };
     DWORD access[ARRAYSIZE(sites)], unused;
@@ -185,6 +233,15 @@ static bool open_friends(void)
         ++writable;
     const bool ready = writable == ARRAYSIZE(sites);
     if (ready) {
+        get_layer = (MenuLookup)(game + GET_LAYER);
+        get_position = (MenuLookup)(game + GET_POSITION);
+        call_at(BACK_LAYER, (uintptr_t)online_back_layer);
+        // Route empty animations through the same fallback as missing frames.
+        memcpy(game + DOODLE_BRANCH, "\x90\xe9", 2);
+        game[BACK_BRANCH] = game[DESCRIPTION_BRANCH] = 0xeb;
+        call_at(DOODLE, (uintptr_t)online_position);
+        call_at(BACK_BUTTON, (uintptr_t)online_position);
+        call_at(DESCRIPTION, (uintptr_t)online_position);
         call_at(START_A, (uintptr_t)start_when_ready);
         call_at(START_B, (uintptr_t)start_when_ready);
         call_at(JOIN_CHECK, (uintptr_t)private_mod_check);
@@ -209,6 +266,7 @@ void bm_repentogon_activate(bool (*can_start)(void), void (*report)(const char *
     if (attempted)
         return;
     attempted = true;
+    menu_log = report;
     start_ready = can_start;
     active = game && release_version(L"zhlREPENTOGON.dll", "__REPENTOGON_VERSION") &&
         bm_rgon_guard_activate() && open_friends();

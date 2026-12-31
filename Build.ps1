@@ -33,7 +33,7 @@ if ($Repentogon) {
     $sources += Join-Path $source 'bm_rgon_guard.c'
     & $ZigPath cc -target x86-windows-gnu -std=gnu23 -shared -O2 -s -Wall -Wextra -Werror -DBM_REPENTOGON @sources -o $dll
     if ($LASTEXITCODE) { throw "忏悔龙组件构建失败，返回码 $LASTEXITCODE。" }
-    $archive = Join-Path $output 'BetterMultiplayer-0.6.1-REPENTOGON-1.1.3a.zip'
+    $archive = Join-Path $output 'BetterMultiplayer-0.6.2-REPENTOGON-1.1.3a.zip'
     $temporary = "$archive.$([guid]::NewGuid().ToString('N'))"
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     try {
@@ -76,9 +76,9 @@ if ($GameDirectory) {
 }
 
 $archiveName = if ($FriendsOnly) {
-    'BetterMultiplayer-0.6.1-Friends-Mods.zip'
+    'BetterMultiplayer-0.6.2-Friends-Mods.zip'
 } else {
-    'BetterMultiplayer-0.6.1.zip'
+    'BetterMultiplayer-0.6.2.zip'
 }
 $archive = Join-Path (Split-Path -Parent $output) $archiveName
 $temporary = "$archive.$([guid]::NewGuid().ToString('N'))"

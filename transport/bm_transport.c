@@ -37,7 +37,6 @@ enum {
     BM_MAX_PEERS = 3,
     BM_MAX_UNRELIABLE = 1200,
     BM_MAX_MESSAGE = 512 * 1024,
-    BM_PEEK_TTL_MS = 2000,
     BM_RECEIVE_BATCH = 16,
     BM_ROOM_CACHE_MS = 1000,
     BM_SESSION_CACHE_MS = 1000,
@@ -198,7 +197,7 @@ static bool friends_room_only;
 static uint64_t local_user, active_lobby;
 static Incoming incoming[BM_RECEIVE_BATCH];
 static unsigned incoming_head, incoming_count;
-static ULONGLONG incoming_at, next_open_poll;
+static ULONGLONG next_open_poll;
 static INIT_ONCE adapter_once = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION queue_lock;
 static volatile LONG adapter_ready, startup_reported;
@@ -225,8 +224,21 @@ static void report(const char *line)
     WCHAR filename[MAX_PATH];
     DWORD length = GetEnvironmentVariableW(L"BETTERMULTIPLAYER_TRANSPORT_LOG", filename, MAX_PATH);
 #ifdef BM_REPENTOGON
-    if (!length)
-        length = GetFullPathNameW(L"bettermultiplayer-rgon.log", MAX_PATH, filename, NULL);
+    if (!length) {
+        HMODULE plugin;
+        static const WCHAR name[] = L"bettermultiplayer-rgon.log";
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCWSTR)&report, &plugin)) {
+            DWORD n = GetModuleFileNameW(plugin, filename, MAX_PATH);
+            WCHAR *file = n && n < MAX_PATH ? wcsrchr(filename, L'\\') : NULL;
+            if (file && (file - filename) + 1 + ARRAYSIZE(name) <= MAX_PATH) {
+                memcpy(file + 1, name, sizeof(name));
+                length = (DWORD)(file - filename) + ARRAYSIZE(name);
+            }
+        }
+        if (!length)
+            length = GetFullPathNameW(name, MAX_PATH, filename, NULL);
+    }
 #endif
     if (!length || length >= MAX_PATH)
         return;
@@ -340,8 +352,8 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
         case 0x6b2e00d5: bm_game_build = BM_J527; break;
         default: return FALSE;
         }
-        report(bm_runtime_install() ? "0.6.1 device and window guards ready.\r\n" :
-                                      "0.6.1 runtime guard signature mismatch.\r\n");
+        report(bm_runtime_install(report) ? "0.6.2 device, window and DESYNC guards ready.\r\n" :
+                                      "0.6.2 runtime guard signature mismatch.\r\n");
         settings_ready = bm_settings_install(bm_friends_only());
         report(settings_ready ? "Session options hooks ready.\r\n" : "Session options hooks unavailable.\r\n");
         if (modsync_enabled())
@@ -863,8 +875,7 @@ static void poll_open_channel(ULONGLONG now)
 static const Incoming *peek_packet(void)
 {
     const ULONGLONG now = GetTickCount64();
-    if (incoming_head < incoming_count && now - incoming_at >= BM_PEEK_TTL_MS)
-        forget_incoming(0);
+    // Keep the pending batch through loading pauses. Leaving the room or peer closes its queue.
     while (incoming_head < incoming_count) {
         const Incoming *entry = &incoming[incoming_head];
         if (permitted_peer(entry->peer))
@@ -886,10 +897,8 @@ static const Incoming *peek_packet(void)
             else
                 release_message(message);
         }
-        if (incoming_count > 0) {
-            incoming_at = now;
+        if (incoming_count > 0)
             return &incoming[0];
-        }
         if (count < BM_RECEIVE_BATCH)
             break;
     }

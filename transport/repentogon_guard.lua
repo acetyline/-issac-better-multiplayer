@@ -218,8 +218,16 @@ for _, name in ipairs({"AddCallback", "AddRadioButtons", "AddButton", "AddInputI
 end
 
 local guard = {Name = "Better Multiplayer"}
-local treeGuard, poolGuard, debugGuard
+local treeGuard, poolGuard, debugGuard, planetariumGuard
 local function guardMenus()
+    -- REPENTOGON draws the stat itself. The legacy layout still probes a slot during init.
+    local hud = rawget(_G, "PlanetariumChance")
+    if type(hud) == "table" and hud.Name == "Planetarium Chance" and
+        type(hud.updatePlanetariumChance) == "function" and type(hud.updatePosition) == "function"
+        and hud.updatePosition ~= planetariumGuard then
+        planetariumGuard = offline(hud.updatePosition)
+        hud.updatePosition = planetariumGuard
+    end
     local mt = getmetatable(Game())
     local addFlags = type(mt) == "table" and rawget(mt, "AddDebugFlags")
     if type(addFlags) == "function" and addFlags ~= debugGuard then
@@ -308,8 +316,9 @@ Isaac.AddPriorityCallback(guard, ModCallbacks.MC_POST_NEW_ROOM, -1000000, functi
 end)
 Isaac.AddPriorityCallback(guard, ModCallbacks.MC_PRE_GAME_EXIT, -1000000, reset)
 BetterMultiplayerRng = {
-    ClientBuild = 601, ClientVersion = "0.6.1",
+    ClientBuild = 602, ClientVersion = "0.6.2",
     Online = function() return context() ~= nil end,
+    InSession = function() return context() ~= nil end,
     IsInRender = function() return ui ~= 0 or (select(2, context()) or 0) ~= 0 end,
 }
 REPENTOGON.BetterMultiplayerGuard = true

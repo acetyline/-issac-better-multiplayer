@@ -15,7 +15,13 @@ _RunCallback = dispatch
 _RunCallbackWithTwoParams = dispatch
 _RunPreRenderCallback = dispatch
 Isaac = {
-    AddPriorityCallback = function(_, id, _, fn) data.callbacks[id] = fn end,
+    AddPriorityCallback = function(_, id, _, fn)
+        local prior = data.callbacks[id]
+        data.callbacks[id] = prior and function(...)
+            prior(...)
+            return fn(...)
+        end or fn
+    end,
     RunCallbackOverIterator = dispatch,
     IsInGame = function() return true end,
     ExecuteCommand = function(cmd) data.commands = data.commands + 1; return cmd end,

@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "bm_goodtrip.h"
+#include "bm_runtime.h"
 
 #define PACK_ACTION BM_GAME_RVA(0x50ebf2, 0x50f0e2, 0x5155e2, 0x5157b2)
 #define UNPACK_ACTION BM_GAME_RVA(0x523563, 0x523a73, 0x52a053, 0x52a243)
@@ -60,7 +61,11 @@ static const char companion[] = {
 #embed "goodtrip.lua"
 };
 static const char shared_rng[] = {
-#embed "shared_rng.lua"
+#embed "shared_rng.lua" suffix(,)
+    '\n',
+#embed "challenge45_guard.lua" suffix(,)
+    '\n',
+#embed "reverie_guard.lua"
 };
 static const char desync_guard[] = {
 #embed "desync_guard.lua"
@@ -411,6 +416,14 @@ static int __cdecl simulation_frame_lua(Lua *state)
     return 1;
 }
 
+static int __cdecl local_controller_lua(Lua *state)
+{
+    uint32_t controller;
+    if (!bm_runtime_local_controller(&controller)) return 0;
+    lua_push_integer(state, controller);
+    return 1;
+}
+
 static int __cdecl send_item_lua(Lua *state)
 {
     int valid = 0;
@@ -703,6 +716,18 @@ static bool prepare_script(Lua *state, const char *path, size_t path_length,
     return complete;
 }
 
+static bool prepare_planetarium(Lua *state, const char *path, size_t length)
+{
+    // Planetarium Chance 11.1 probes achievements by spawning a slot during HUD layout.
+    static const ScriptEdit edits[] = {
+        { "local function CanRunUnlockAchievements()",
+          "local function CanRunUnlockAchievements() "
+          "if BetterMultiplayerRng.InSession() then "
+          "return Isaac.GetChallenge() == 0 and not Game():GetSeeds():IsCustomRun() end" }
+    };
+    return prepare_script(state, path, length, edits, ARRAYSIZE(edits), 1);
+}
+
 static bool prepare_timemachine(Lua *state, const char *path, size_t length, bool fixed)
 {
     // Extra ticks may remove the machine or replace a player during a callback.
@@ -883,6 +908,14 @@ static int __cdecl run_script(Lua *state, int args, int results, int err, intptr
         (mod_folder_length >= 11 && memcmp(mod_folder + mod_folder_length - 11, "_2617557401", 11) == 0));
     const bool timemachine_fixed = is_mod_main && !timemachine_legacy && is_timemachine_fixed_folder(mod_folder, mod_folder_length);
     const bool goodtrip_plus = is_mod_main && is_goodtrip_plus_folder(mod_folder, mod_folder_length);
+    const bool planetarium = is_mod_main &&
+        (script_ends_with(path, length, "planetarium chance/main.lua") ||
+         (mod_folder_length >= 11 && memcmp(mod_folder + mod_folder_length - 11, "_2489006943", 11) == 0));
+    if (planetarium) {
+        bool ready = rng_initialized && lua_check_stack(state, 2) && prepare_planetarium(state, path, length);
+        report(ready ? "Planetarium Chance HUD guard ready.\r\n" :
+                       "Planetarium Chance HUD probe signature mismatch.\r\n");
+    }
     const bool range_fix = is_mod_main &&
         (script_ends_with(path, length, "range_fix_for_bones_and_sword/main.lua") ||
          (mod_folder_length >= 11 && memcmp(mod_folder + mod_folder_length - 11, "_3033566163", 11) == 0));
@@ -944,7 +977,7 @@ static int __cdecl run_script(Lua *state, int args, int results, int err, intptr
         return result;
     }
 
-    const LuaFunction random_inputs[] = {simulation_frame_lua};
+    const LuaFunction random_inputs[] = {simulation_frame_lua, room_role_lua, local_controller_lua};
     rng_initialized = run_companion(state, "BetterMultiplayer/SharedRng", shared_rng, sizeof(shared_rng),
                                     random_inputs, ARRAYSIZE(random_inputs));
     const LuaFunction guard_inputs[] = {room_role_lua, simulation_frame_lua, send_item_lua, take_item_lua};
